@@ -60,6 +60,27 @@ data class AudioClip(
         get() = (outMs - inMs).coerceAtLeast(1L)
 }
 
+/**
+ * Linha (faixa) de cada áudio. Áudios que se sobrepõem no tempo vão para linhas diferentes
+ * e tocam juntos (mixados) na exportação; a linha do tempo usa a mesma regra.
+ */
+fun audioLanes(audios: List<AudioClip>): Map<Long, Int> {
+    val ends = mutableListOf<Long>()
+    val out = mutableMapOf<Long, Int>()
+    for (a in audios.sortedBy { it.startMs }) {
+        val end = a.startMs + a.durMs
+        val lane = ends.indexOfFirst { it <= a.startMs }
+        if (lane >= 0) {
+            ends[lane] = end
+            out[a.id] = lane
+        } else {
+            ends += end
+            out[a.id] = ends.size - 1
+        }
+    }
+    return out
+}
+
 data class TextItem(
     val id: Long,
     val text: String,

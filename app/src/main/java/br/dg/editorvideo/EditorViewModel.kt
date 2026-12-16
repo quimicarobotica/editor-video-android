@@ -162,7 +162,7 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
                             ?.toLongOrNull() ?: 0L
                         if (dur <= 0L) return null
                         if (mime.startsWith("audio/")) {
-                            AudioClip(id(), uri, fileName, dur, 0L, dur)
+                            AudioClip(id(), uri, fileName, dur, 0L, dur, 0L, 0.5f)
                         } else {
                             var w = r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)
                                 ?.toIntOrNull() ?: 0

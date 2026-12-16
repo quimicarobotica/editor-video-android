@@ -514,6 +514,8 @@ private fun Timeline(vm: EditorViewModel) {
     val contentW = (max(p.totalMs, 5000L) / 1000f * pps).dp + 140.dp
     val starts = p.starts()
     val sel = vm.sel
+    val lanes = audioLanes(p.audios)
+    val laneCount = max(1, (lanes.values.maxOrNull() ?: -1) + 1)
 
     LaunchedEffect(vm.positionMs) {
         if (vm.player.isPlaying) {
@@ -532,7 +534,7 @@ private fun Timeline(vm: EditorViewModel) {
             Pill("−") { vm.pps = max(12f, vm.pps / 1.3f) }
             Pill("+") { vm.pps = min(160f, vm.pps * 1.3f) }
         }
-        Box(Modifier.fillMaxWidth().height(116.dp).horizontalScroll(scroll)) {
+        Box(Modifier.fillMaxWidth().height((88 + 28 * laneCount).dp).horizontalScroll(scroll)) {
             Box(Modifier.width(contentW).fillMaxHeight()) {
                 // vídeo e fotos
                 Row(Modifier.padding(start = 8.dp, top = 4.dp).height(46.dp)) {
@@ -545,17 +547,17 @@ private fun Timeline(vm: EditorViewModel) {
                     }
                 }
                 // áudio
-                Box(Modifier.padding(start = 8.dp, top = 54.dp).height(26.dp).fillMaxWidth()) {
+                Box(Modifier.padding(start = 8.dp, top = 54.dp).height((28 * laneCount).dp).fillMaxWidth()) {
                     p.audios.forEach { a ->
                         val w = max(26f, a.durMs / 1000f * pps).dp
                         Block(
                             w, "🎵 " + a.name, AudioCol, sel == Sel.A(a.id),
-                            Modifier.offset(x = (a.startMs / 1000f * pps).dp),
+                            Modifier.offset(x = (a.startMs / 1000f * pps).dp, y = (28 * (lanes[a.id] ?: 0)).dp).height(26.dp),
                         ) { vm.selectAndSeek(Sel.A(a.id), a.startMs) }
                     }
                 }
                 // texto
-                Box(Modifier.padding(start = 8.dp, top = 84.dp).height(26.dp).fillMaxWidth()) {
+                Box(Modifier.padding(start = 8.dp, top = (56 + 28 * laneCount).dp).height(26.dp).fillMaxWidth()) {
                     p.texts.forEach { t ->
                         val w = max(26f, t.durMs / 1000f * pps).dp
                         Block(
@@ -649,7 +651,7 @@ private fun AudioPanel(vm: EditorViewModel) {
     LSlider("Corte fim", a.outMs.toFloat(), 0f..a.srcDurMs.toFloat(), { fmtTime(it.toLong()) }) { v ->
         vm.updAudio(a.id) { it.copy(outMs = max(v.toLong(), it.inMs + 200)) }
     }
-    Hint("A prévia toca o vídeo; o áudio extra e a música entram na exportação.")
+    Hint("Faixas que se sobrepõem ficam em linhas separadas e tocam juntas na exportação. A prévia toca só o vídeo.")
 }
 
 @Composable

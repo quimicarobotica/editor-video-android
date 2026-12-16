@@ -23,6 +23,7 @@ import android.text.style.BackgroundColorSpan
 import android.text.style.ForegroundColorSpan
 import androidx.media3.common.Effect
 import androidx.media3.common.MediaItem
+import androidx.media3.common.MimeTypes
 import androidx.media3.common.audio.AudioProcessor
 import androidx.media3.common.audio.ChannelMixingAudioProcessor
 import androidx.media3.common.audio.ChannelMixingMatrix
@@ -73,6 +74,7 @@ class Exporter(private val ctx: Context) {
             return
         }
         val t = Transformer.Builder(ctx)
+            .setVideoMimeType(MimeTypes.VIDEO_H264) // mais rápido e compatível que H.265
             .addListener(object : Transformer.Listener {
                 override fun onCompleted(composition: Composition, exportResult: ExportResult) {
                     stopPoll()
@@ -168,20 +170,25 @@ class Exporter(private val ctx: Context) {
             val sequences = mutableListOf(EditedMediaItemSequence.Builder(videoItems).build())
 
             val limit = p.videoTotalMs
-            val audioSeq = EditedMediaItemSequence.Builder()
-            var cursor = 0L
-            var hasAudio = false
-            for (a in p.audios.sortedBy { it.startMs }) {
-                val start = max(a.startMs, cursor)
-                if (start >= limit) continue
-                val dur = min(a.durMs, limit - start)
-                if (dur < 100) continue
-                if (start > cursor) audioSeq.addGap((start - cursor) * 1000)
-                audioSeq.addItem(audioItem(a, dur))
-                cursor = start + dur
-                hasAudio = true
+            val lanes = audioLanes(p.audios)
+            val laneCount = (lanes.values.maxOrNull() ?: -1) + 1
+            // Uma sequência por linha: o Transformer mistura as sequências de áudio.
+            for (lane in 0 until laneCount) {
+                val audioSeq = EditedMediaItemSequence.Builder()
+                var cursor = 0L
+                var hasAudio = false
+                for (a in p.audios.filter { lanes[it.id] == lane }.sortedBy { it.startMs }) {
+                    val start = max(a.startMs, cursor)
+                    if (start >= limit) continue
+                    val dur = min(a.durMs, limit - start)
+                    if (dur < 100) continue
+                    if (start > cursor) audioSeq.addGap((start - cursor) * 1000)
+                    audioSeq.addItem(audioItem(a, dur))
+                    cursor = start + dur
+                    hasAudio = true
+                }
+                if (hasAudio) sequences += audioSeq.build()
             }
-            if (hasAudio) sequences += audioSeq.build()
 
             val overlays = mutableListOf<TextureOverlay>()
             if (p.watermark) overlays += watermarkOverlay(ow)
