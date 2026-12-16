@@ -23,9 +23,20 @@ Editor de vídeo para Android, de uso próprio. Kotlin + Jetpack Compose + Media
 
 O APK de debug é assinado automaticamente com a chave de debug do Android. Serve para uso próprio e não é para a Play Store.
 
+## Etapa 2 (v0.2.0): ajustes finos de imagem
+
+Aba **Filtros**, por clipe (prévia e exportação usam o mesmo efeito de GPU, em uma passada):
+
+- Luz: exposição, brilho, contraste, realces, sombras, redução de reflexo (aproximada)
+- Cor: temperatura, tinta, saturação, vibração, matiz
+- Detalhe: nitidez, vinheta
+- Curvas: ponto preto, meios-tons, ponto branco
+- 10 predefinições (inclui "Sol forte" e "Inspeção nítida"), botão Restaurar e "Aplicar a todos os clipes"
+
+Desde a v0.1.2: faixas de áudio sobrepostas tocam juntas (mixagem) e a exportação usa H.264.
+
 ## Próximas etapas
 
-2. Imagem: exposição, nitidez, balanço de cor, curvas, vinheta
 3. Áudio: normalização, equalizador, compressor, redução de ruído, redução automática da música
 4. Música gerada por estilo e legendas automáticas (offline)
 5. Desfoque de rostos e placas, estabilização, chroma key

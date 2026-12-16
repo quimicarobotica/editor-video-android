@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
@@ -68,9 +69,6 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
-import androidx.media3.effect.Brightness
-import androidx.media3.effect.Contrast
-import androidx.media3.effect.HslAdjustment
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
 import kotlinx.coroutines.delay
@@ -379,14 +377,7 @@ fun PreviewPlayer(vm: EditorViewModel, modifier: Modifier = Modifier) {
             try {
                 val fx = cur.fx
                 val list = mutableListOf<androidx.media3.common.Effect>()
-                if (fx.brightness != 0f) list += Brightness(fx.brightness)
-                if (fx.contrast != 0f) list += Contrast(fx.contrast)
-                if (fx.saturation != 0f || fx.hue != 0f) {
-                    list += HslAdjustment.Builder()
-                        .adjustSaturation(fx.saturation)
-                        .adjustHue(((fx.hue % 360f) + 360f) % 360f)
-                        .build()
-                }
+                if (!fx.isNeutral) list += ImageAdjustEffect(fx)
                 player.setVideoEffects(list)
             } catch (e: Exception) {
                 // efeitos na pré-visualização são opcionais
@@ -692,28 +683,74 @@ private fun TextPanel(vm: EditorViewModel) {
 }
 
 @Composable
+private fun FxGroup(title: String, startOpen: Boolean = false, content: @Composable ColumnScope.() -> Unit) {
+    var open by remember { mutableStateOf(startOpen) }
+    Row(
+        Modifier.fillMaxWidth().clickable { open = !open }.padding(vertical = 9.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(title, color = Terra, fontWeight = FontWeight.SemiBold, fontSize = 13.sp, modifier = Modifier.weight(1f))
+        Text(if (open) "▾" else "▸", color = TextLo, fontSize = 14.sp)
+    }
+    if (open) Column(content = content)
+}
+
+private fun pct(v: Float): String = (if (v > 0f) "+" else "") + (v * 100).toInt()
+
+@Composable
 private fun FilterPanel(vm: EditorViewModel) {
     val c = (vm.sel as? Sel.C)?.let { vm.clip(it.id) }
     if (c == null) return Hint("Toque num clipe de vídeo ou foto para ajustar a imagem.")
+    val fx = c.fx
+    fun up(f: (Fx) -> Fx) = vm.updClip(c.id) { it.copy(fx = f(it.fx)) }
+
     Spacer(Modifier.height(8.dp))
     val presets = listOf(
         "Original" to Fx(),
-        "P&B" to Fx(saturation = -100f),
-        "Vívido" to Fx(saturation = 40f, contrast = 0.15f),
-        "Cinema" to Fx(contrast = 0.2f, saturation = -15f, brightness = -0.05f),
-        "Claro" to Fx(brightness = 0.15f),
-        "Escuro" to Fx(brightness = -0.15f),
-        "Frio" to Fx(hue = 20f, saturation = 10f),
-        "Quente" to Fx(hue = 345f, saturation = 15f),
+        "P&B" to Fx(saturation = -100f, contrast = 0.15f),
+        "Vívido" to Fx(saturation = 25f, vibrance = 0.3f, contrast = 0.12f, sharpness = 0.3f),
+        "Cinema" to Fx(contrast = 0.18f, saturation = -12f, highlights = -0.15f, shadows = -0.1f, vignette = 0.3f, temperature = 0.05f),
+        "Dramático" to Fx(contrast = 0.3f, highlights = -0.3f, shadows = -0.2f, vignette = 0.45f, sharpness = 0.3f, saturation = -10f),
+        "Quente" to Fx(temperature = 0.5f, tint = 0.1f, saturation = 15f, vignette = 0.2f),
+        "Frio" to Fx(temperature = -0.5f, contrast = 0.1f),
+        "Sol forte" to Fx(glare = 0.6f, highlights = -0.3f, shadows = 0.2f, contrast = 0.1f),
+        "Inspeção nítida" to Fx(sharpness = 0.7f, contrast = 0.15f, shadows = 0.3f, saturation = 10f),
+        "Pouca luz" to Fx(exposure = 0.7f, shadows = 0.5f, gamma = 0.2f, sharpness = 0.2f),
     )
     Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        presets.forEach { (n, fx) -> Pill(n, selected = c.fx == fx) { vm.updClip(c.id) { it.copy(fx = fx) } } }
+        presets.forEach { (n, p) -> Pill(n, selected = fx == p) { up { p } } }
     }
-    LSlider("Brilho", c.fx.brightness, -1f..1f, { "%.2f".format(it) }) { v -> vm.updClip(c.id) { it.copy(fx = it.fx.copy(brightness = v)) } }
-    LSlider("Contraste", c.fx.contrast, -1f..1f, { "%.2f".format(it) }) { v -> vm.updClip(c.id) { it.copy(fx = it.fx.copy(contrast = v)) } }
-    LSlider("Saturação", c.fx.saturation, -100f..100f, { "${it.toInt()}" }) { v -> vm.updClip(c.id) { it.copy(fx = it.fx.copy(saturation = v)) } }
-    LSlider("Matiz", c.fx.hue, 0f..360f, { "${it.toInt()}°" }) { v -> vm.updClip(c.id) { it.copy(fx = it.fx.copy(hue = v)) } }
-    Hint("Ajustes mais finos (exposição, nitidez, balanço de cor, curvas) entram na próxima etapa.")
+    Spacer(Modifier.height(6.dp))
+    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Pill("Restaurar") { up { Fx() } }
+        Pill("Aplicar a todos os clipes") { vm.applyFxToAll(fx) }
+    }
+
+    FxGroup("Luz", startOpen = true) {
+        LSlider("Exposição", fx.exposure, -2f..2f, { "%+.1f EV".format(it) }) { v -> up { it.copy(exposure = v) } }
+        LSlider("Brilho", fx.brightness, -1f..1f, ::pct) { v -> up { it.copy(brightness = v) } }
+        LSlider("Contraste", fx.contrast, -1f..1f, ::pct) { v -> up { it.copy(contrast = v) } }
+        LSlider("Realces", fx.highlights, -1f..1f, ::pct) { v -> up { it.copy(highlights = v) } }
+        LSlider("Sombras", fx.shadows, -1f..1f, ::pct) { v -> up { it.copy(shadows = v) } }
+        LSlider("Reflexo", fx.glare, 0f..1f, ::pct) { v -> up { it.copy(glare = v) } }
+    }
+    FxGroup("Cor") {
+        LSlider("Temperatura", fx.temperature, -1f..1f, ::pct) { v -> up { it.copy(temperature = v) } }
+        LSlider("Tinta", fx.tint, -1f..1f, ::pct) { v -> up { it.copy(tint = v) } }
+        LSlider("Saturação", fx.saturation, -100f..100f, { "${it.toInt()}" }) { v -> up { it.copy(saturation = v) } }
+        LSlider("Vibração", fx.vibrance, -1f..1f, ::pct) { v -> up { it.copy(vibrance = v) } }
+        LSlider("Matiz", fx.hue, 0f..360f, { "${it.toInt()}°" }) { v -> up { it.copy(hue = v) } }
+    }
+    FxGroup("Detalhe") {
+        LSlider("Nitidez", fx.sharpness, 0f..1f, ::pct) { v -> up { it.copy(sharpness = v) } }
+        LSlider("Vinheta", fx.vignette, 0f..1f, ::pct) { v -> up { it.copy(vignette = v) } }
+    }
+    FxGroup("Curvas (níveis)") {
+        LSlider("Ponto preto", fx.blackPoint, 0f..0.3f, { "${(it * 100).toInt()}%" }) { v -> up { it.copy(blackPoint = v) } }
+        LSlider("Meios-tons", fx.gamma, -1f..1f, ::pct) { v -> up { it.copy(gamma = v) } }
+        LSlider("Ponto branco", fx.whitePoint, 0.7f..1f, { "${(it * 100).toInt()}%" }) { v -> up { it.copy(whitePoint = v) } }
+    }
+    Hint("Reflexo é uma redução aproximada (atenua o brilho estourado); não remove reflexos de vidro ou água. A nitidez não recupera foco perdido.")
 }
 
 @Composable

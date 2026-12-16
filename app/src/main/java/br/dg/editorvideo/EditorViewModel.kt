@@ -220,6 +220,11 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
     fun updClip(id: Long, f: (Clip) -> Clip) =
         edit { p -> p.copy(clips = p.clips.map { if (it.id == id) f(it) else it }) }
 
+    fun applyFxToAll(fx: Fx) {
+        edit { p -> p.copy(clips = p.clips.map { it.copy(fx = fx) }) }
+        toast("Ajustes aplicados a todos os clipes")
+    }
+
     fun updAudio(id: Long, f: (AudioClip) -> AudioClip) =
         edit { p -> p.copy(audios = p.audios.map { if (it.id == id) f(it) else it }) }
 

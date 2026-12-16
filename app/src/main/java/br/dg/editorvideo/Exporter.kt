@@ -30,9 +30,6 @@ import androidx.media3.common.audio.ChannelMixingMatrix
 import androidx.media3.common.audio.SonicAudioProcessor
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.effect.BitmapOverlay
-import androidx.media3.effect.Brightness
-import androidx.media3.effect.Contrast
-import androidx.media3.effect.HslAdjustment
 import androidx.media3.effect.OverlayEffect
 import androidx.media3.effect.OverlaySettings
 import androidx.media3.effect.Presentation
@@ -234,14 +231,7 @@ class Exporter(private val ctx: Context) {
             }
             if (c.kind == Kind.VIDEO && c.volume != 1f && !c.muted) a += volumeProcessor(c.volume)
             val f = c.fx
-            if (f.brightness != 0f) v += Brightness(f.brightness)
-            if (f.contrast != 0f) v += Contrast(f.contrast)
-            if (f.saturation != 0f || f.hue != 0f) {
-                v += HslAdjustment.Builder()
-                    .adjustSaturation(f.saturation)
-                    .adjustHue(((f.hue % 360f) + 360f) % 360f)
-                    .build()
-            }
+            if (!f.isNeutral) v += ImageAdjustEffect(f)
             v += Presentation.createForWidthAndHeight(ow, oh, Presentation.LAYOUT_SCALE_TO_FIT)
 
             val b = EditedMediaItem.Builder(mi.build())

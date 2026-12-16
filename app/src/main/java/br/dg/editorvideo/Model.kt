@@ -12,15 +12,31 @@ enum class Aspect(val label: String, val w: Int, val h: Int) {
     SQUARE("1:1", 1080, 1080),
 }
 
-/** Ajustes de imagem de um clipe. Brilho e contraste em -1..1, saturação -100..100, matiz 0..360. */
+/**
+ * Ajustes de imagem de um clipe.
+ * Brilho, contraste, temperatura, tinta, realces, sombras, meios-tons e vibração: -1..1.
+ * Exposição: -2..2 (stops). Saturação: -100..100. Matiz: 0..360.
+ * Reflexo, nitidez e vinheta: 0..1. Ponto preto: 0..0,3. Ponto branco: 0,7..1.
+ */
 data class Fx(
     val brightness: Float = 0f,
     val contrast: Float = 0f,
     val saturation: Float = 0f,
     val hue: Float = 0f,
+    val exposure: Float = 0f,
+    val temperature: Float = 0f,
+    val tint: Float = 0f,
+    val highlights: Float = 0f,
+    val shadows: Float = 0f,
+    val glare: Float = 0f,
+    val blackPoint: Float = 0f,
+    val whitePoint: Float = 1f,
+    val gamma: Float = 0f,
+    val vibrance: Float = 0f,
+    val sharpness: Float = 0f,
+    val vignette: Float = 0f,
 ) {
-    val isNeutral: Boolean
-        get() = brightness == 0f && contrast == 0f && saturation == 0f && hue == 0f
+    val isNeutral: Boolean get() = this == Fx()
 }
 
 data class Clip(
