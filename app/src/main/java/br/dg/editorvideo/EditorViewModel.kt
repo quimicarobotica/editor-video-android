@@ -22,7 +22,12 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import androidx.media3.common.MediaItem
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.common.PlaybackException
+import androidx.media3.common.Player
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import androidx.media3.extractor.DefaultExtractorsFactory
+import androidx.media3.extractor.jpeg.JpegExtractor
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -49,7 +54,26 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
     var pps by mutableStateOf(40f) // dp por segundo na linha do tempo
     var tab by mutableStateOf(0)
 
-    val player: ExoPlayer by lazy { ExoPlayer.Builder(ctx).build() }
+    val player: ExoPlayer by lazy {
+        // FLAG_READ_IMAGE: sem ele a prévia não abre fotos JPEG comuns.
+        val extractors = DefaultExtractorsFactory().setJpegExtractorFlags(JpegExtractor.FLAG_READ_IMAGE)
+        ExoPlayer.Builder(ctx)
+            .setMediaSourceFactory(DefaultMediaSourceFactory(ctx, extractors))
+            .build()
+            .also { p ->
+                // Precisa ser chamado antes do primeiro prepare() para os filtros funcionarem na prévia.
+                try {
+                    p.setVideoEffects(emptyList())
+                } catch (e: Exception) {
+                    // sem filtros na prévia; a exportação não depende disso
+                }
+                p.addListener(object : Player.Listener {
+                    override fun onPlayerError(error: PlaybackException) {
+                        toast("Prévia: não consegui reproduzir um clipe (${error.errorCodeName})")
+                    }
+                })
+            }
+    }
     private var exporter: Exporter? = null
     private val prefs get() = ctx.getSharedPreferences("editor", Context.MODE_PRIVATE)
 
@@ -111,9 +135,23 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
                 mime.startsWith("image/") -> {
                     val o = BitmapFactory.Options().apply { inJustDecodeBounds = true }
                     cr.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, o) }
+                    var iw = o.outWidth
+                    var ih = o.outHeight
+                    // Foto em pé (EXIF): troca largura e altura, como o Media3 faz ao decodificar.
+                    try {
+                        cr.openInputStream(uri)?.use { ins ->
+                            val ori = android.media.ExifInterface(ins)
+                                .getAttributeInt(android.media.ExifInterface.TAG_ORIENTATION, 1)
+                            if (ori in 5..8) {
+                                val t = iw; iw = ih; ih = t
+                            }
+                        }
+                    } catch (e: Exception) {
+                        // sem EXIF
+                    }
                     Clip(
                         id(), uri, fileName, Kind.IMAGE, 60_000L, 0L, 4_000L,
-                        width = o.outWidth, height = o.outHeight,
+                        width = iw, height = ih,
                     )
                 }
                 mime.startsWith("video/") || mime.startsWith("audio/") -> {

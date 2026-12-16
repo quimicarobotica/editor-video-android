@@ -76,12 +76,16 @@ class Exporter(private val ctx: Context) {
             .addListener(object : Transformer.Listener {
                 override fun onCompleted(composition: Composition, exportResult: ExportResult) {
                     stopPoll()
-                    try {
-                        val (where, uri) = saveToMovies(out)
-                        done(where, uri)
-                    } catch (e: Exception) {
-                        fail("Exportou, mas não consegui salvar: ${e.message}")
-                    }
+                    progress(1f)
+                    // Copiar o arquivo para a galeria fora da thread principal (evita travar o app).
+                    Thread {
+                        try {
+                            val (where, uri) = saveToMovies(out)
+                            handler.post { done(where, uri) }
+                        } catch (e: Exception) {
+                            handler.post { fail("Exportou, mas não consegui salvar: ${e.message}") }
+                        }
+                    }.start()
                 }
 
                 override fun onError(
@@ -185,6 +189,10 @@ class Exporter(private val ctx: Context) {
             if (p.stamp) stampOverlay(p, oh)?.let { overlays += it }
 
             val builder = Composition.Builder(sequences).experimentalSetForceAudioTrack(true)
+            // Vídeos HDR de celular convertidos para SDR: permite misturar com fotos, abertura e marcas.
+            if (Build.VERSION.SDK_INT >= 29) {
+                builder.setHdrMode(Composition.HDR_MODE_TONE_MAP_HDR_TO_SDR_USING_OPEN_GL)
+            }
             if (overlays.isNotEmpty()) {
                 builder.setEffects(
                     Effects(
@@ -255,10 +263,12 @@ class Exporter(private val ctx: Context) {
                 .build()
         }
 
+        /** Ganho de volume para áudio de 1 a 8 canais (mono, estéreo e 5.1/7.1). */
         private fun volumeProcessor(vol: Float): AudioProcessor =
             ChannelMixingAudioProcessor().apply {
-                for (ch in 1..2) {
-                    putChannelMixingMatrix(ChannelMixingMatrix.create(ch, ch).scaleBy(vol))
+                for (n in 1..8) {
+                    val coef = FloatArray(n * n) { i -> if (i / n == i % n) vol else 0f }
+                    putChannelMixingMatrix(ChannelMixingMatrix(n, n, coef))
                 }
             }
 
