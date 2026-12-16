@@ -1,0 +1,341 @@
+@file:OptIn(UnstableApi::class)
+
+package br.dg.editorvideo
+
+import android.content.ContentValues
+import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.Paint
+import android.graphics.PorterDuff
+import android.graphics.PorterDuffColorFilter
+import android.net.Uri
+import android.os.Build
+import android.os.Environment
+import android.os.Handler
+import android.os.Looper
+import android.provider.MediaStore
+import android.text.SpannableString
+import android.text.Spanned
+import android.text.style.BackgroundColorSpan
+import android.text.style.ForegroundColorSpan
+import androidx.media3.common.Effect
+import androidx.media3.common.MediaItem
+import androidx.media3.common.audio.AudioProcessor
+import androidx.media3.common.audio.ChannelMixingAudioProcessor
+import androidx.media3.common.audio.ChannelMixingMatrix
+import androidx.media3.common.audio.SonicAudioProcessor
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.effect.BitmapOverlay
+import androidx.media3.effect.Brightness
+import androidx.media3.effect.Contrast
+import androidx.media3.effect.HslAdjustment
+import androidx.media3.effect.OverlayEffect
+import androidx.media3.effect.OverlaySettings
+import androidx.media3.effect.Presentation
+import androidx.media3.effect.SpeedChangeEffect
+import androidx.media3.effect.TextOverlay
+import androidx.media3.effect.TextureOverlay
+import androidx.media3.transformer.Composition
+import androidx.media3.transformer.EditedMediaItem
+import androidx.media3.transformer.EditedMediaItemSequence
+import androidx.media3.transformer.Effects
+import androidx.media3.transformer.ExportException
+import androidx.media3.transformer.ExportResult
+import androidx.media3.transformer.ProgressHolder
+import androidx.media3.transformer.Transformer
+import com.google.common.collect.ImmutableList
+import java.io.File
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import kotlin.math.max
+import kotlin.math.min
+
+class Exporter(private val ctx: Context) {
+    private val handler = Handler(Looper.getMainLooper())
+    private var transformer: Transformer? = null
+    private var poll: Runnable? = null
+
+    fun start(
+        p: Project,
+        progress: (Float) -> Unit,
+        done: (String, Uri?) -> Unit,
+        fail: (String) -> Unit,
+    ) {
+        val out = File(ctx.cacheDir, "export_${System.currentTimeMillis()}.mp4")
+        val composition = try {
+            buildComposition(p)
+        } catch (e: Exception) {
+            fail("Erro ao montar o projeto: ${e.message}")
+            return
+        }
+        val t = Transformer.Builder(ctx)
+            .addListener(object : Transformer.Listener {
+                override fun onCompleted(composition: Composition, exportResult: ExportResult) {
+                    stopPoll()
+                    try {
+                        val (where, uri) = saveToMovies(out)
+                        done(where, uri)
+                    } catch (e: Exception) {
+                        fail("Exportou, mas não consegui salvar: ${e.message}")
+                    }
+                }
+
+                override fun onError(
+                    composition: Composition,
+                    exportResult: ExportResult,
+                    exportException: ExportException,
+                ) {
+                    stopPoll()
+                    fail("Falha na exportação: ${exportException.message}")
+                }
+            })
+            .build()
+        transformer = t
+        val holder = ProgressHolder()
+        val r = object : Runnable {
+            override fun run() {
+                if (t.getProgress(holder) == Transformer.PROGRESS_STATE_AVAILABLE) {
+                    progress(holder.progress / 100f)
+                }
+                handler.postDelayed(this, 300)
+            }
+        }
+        poll = r
+        t.start(composition, out.absolutePath)
+        handler.postDelayed(r, 300)
+    }
+
+    fun cancel() {
+        stopPoll()
+        transformer?.cancel()
+    }
+
+    private fun stopPoll() {
+        poll?.let { handler.removeCallbacks(it) }
+        poll = null
+    }
+
+    private fun saveToMovies(src: File): Pair<String, Uri?> {
+        val stamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
+        val name = "EditorDG_$stamp.mp4"
+        return if (Build.VERSION.SDK_INT >= 29) {
+            val values = ContentValues().apply {
+                put(MediaStore.Video.Media.DISPLAY_NAME, name)
+                put(MediaStore.Video.Media.MIME_TYPE, "video/mp4")
+                put(MediaStore.Video.Media.RELATIVE_PATH, Environment.DIRECTORY_MOVIES + "/EditorDG")
+                put(MediaStore.Video.Media.IS_PENDING, 1)
+            }
+            val uri = ctx.contentResolver.insert(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, values)
+                ?: error("MediaStore recusou o arquivo")
+            ctx.contentResolver.openOutputStream(uri)!!.use { o -> src.inputStream().use { it.copyTo(o) } }
+            values.clear()
+            values.put(MediaStore.Video.Media.IS_PENDING, 0)
+            ctx.contentResolver.update(uri, values, null, null)
+            src.delete()
+            "Filmes/EditorDG/$name" to uri
+        } else {
+            val dir = ctx.getExternalFilesDir(Environment.DIRECTORY_MOVIES) ?: ctx.filesDir
+            val dst = File(dir, name)
+            src.copyTo(dst, overwrite = true)
+            src.delete()
+            dst.absolutePath to null
+        }
+    }
+
+    companion object {
+        private val fmtStamp = SimpleDateFormat("dd/MM/yyyy HH:mm", Locale("pt", "BR"))
+
+        fun stampText(c: Clip): String {
+            val parts = mutableListOf<String>()
+            c.takenAtMs?.let { parts += fmtStamp.format(Date(it)) }
+            if (c.lat != null && c.lon != null) {
+                parts += String.format(Locale.US, "%.5f, %.5f", c.lat, c.lon)
+            }
+            return parts.joinToString("  ·  ")
+        }
+
+        fun buildComposition(p: Project): Composition {
+            val (ow, oh) = outputSize(p)
+            val videoItems = p.clips.map { clipItem(it, ow, oh) }
+            val sequences = mutableListOf(EditedMediaItemSequence.Builder(videoItems).build())
+
+            val limit = p.videoTotalMs
+            val audioSeq = EditedMediaItemSequence.Builder()
+            var cursor = 0L
+            var hasAudio = false
+            for (a in p.audios.sortedBy { it.startMs }) {
+                val start = max(a.startMs, cursor)
+                if (start >= limit) continue
+                val dur = min(a.durMs, limit - start)
+                if (dur < 100) continue
+                if (start > cursor) audioSeq.addGap((start - cursor) * 1000)
+                audioSeq.addItem(audioItem(a, dur))
+                cursor = start + dur
+                hasAudio = true
+            }
+            if (hasAudio) sequences += audioSeq.build()
+
+            val overlays = mutableListOf<TextureOverlay>()
+            if (p.watermark) overlays += watermarkOverlay(ow)
+            p.texts.forEach { overlays += textOverlay(it, oh) }
+            if (p.stamp) stampOverlay(p, oh)?.let { overlays += it }
+
+            val builder = Composition.Builder(sequences).experimentalSetForceAudioTrack(true)
+            if (overlays.isNotEmpty()) {
+                builder.setEffects(
+                    Effects(
+                        emptyList<AudioProcessor>(),
+                        listOf<Effect>(OverlayEffect(ImmutableList.copyOf(overlays))),
+                    ),
+                )
+            }
+            return builder.build()
+        }
+
+        private fun clipItem(c: Clip, ow: Int, oh: Int): EditedMediaItem {
+            val mi = MediaItem.Builder().setUri(c.uri)
+            if (c.kind == Kind.IMAGE) {
+                mi.setImageDurationMs(c.outMs - c.inMs)
+            } else {
+                mi.setClippingConfiguration(
+                    MediaItem.ClippingConfiguration.Builder()
+                        .setStartPositionMs(c.inMs)
+                        .setEndPositionMs(c.outMs)
+                        .build(),
+                )
+            }
+            val v = mutableListOf<Effect>()
+            val a = mutableListOf<AudioProcessor>()
+            if (c.kind == Kind.VIDEO && c.speed != 1f) {
+                v += SpeedChangeEffect(c.speed)
+                a += SonicAudioProcessor().apply {
+                    setSpeed(c.speed)
+                    setPitch(1f)
+                }
+            }
+            if (c.kind == Kind.VIDEO && c.volume != 1f && !c.muted) a += volumeProcessor(c.volume)
+            val f = c.fx
+            if (f.brightness != 0f) v += Brightness(f.brightness)
+            if (f.contrast != 0f) v += Contrast(f.contrast)
+            if (f.saturation != 0f || f.hue != 0f) {
+                v += HslAdjustment.Builder()
+                    .adjustSaturation(f.saturation)
+                    .adjustHue(((f.hue % 360f) + 360f) % 360f)
+                    .build()
+            }
+            v += Presentation.createForWidthAndHeight(ow, oh, Presentation.LAYOUT_SCALE_TO_FIT)
+
+            val b = EditedMediaItem.Builder(mi.build())
+                .setRemoveAudio(c.muted || c.kind == Kind.IMAGE)
+                .setEffects(Effects(a, v))
+            if (c.kind == Kind.IMAGE) {
+                b.setDurationUs((c.outMs - c.inMs) * 1000).setFrameRate(30)
+            }
+            return b.build()
+        }
+
+        private fun audioItem(a: AudioClip, durMs: Long): EditedMediaItem {
+            val mi = MediaItem.Builder().setUri(a.uri)
+                .setClippingConfiguration(
+                    MediaItem.ClippingConfiguration.Builder()
+                        .setStartPositionMs(a.inMs)
+                        .setEndPositionMs(a.inMs + durMs)
+                        .build(),
+                )
+                .build()
+            val procs = mutableListOf<AudioProcessor>()
+            if (a.volume != 1f) procs += volumeProcessor(a.volume)
+            return EditedMediaItem.Builder(mi)
+                .setRemoveVideo(true)
+                .setEffects(Effects(procs, emptyList<Effect>()))
+                .build()
+        }
+
+        private fun volumeProcessor(vol: Float): AudioProcessor =
+            ChannelMixingAudioProcessor().apply {
+                for (ch in 1..2) {
+                    putChannelMixingMatrix(ChannelMixingMatrix.create(ch, ch).scaleBy(vol))
+                }
+            }
+
+        // ---------- Sobreposições ----------
+
+        private fun watermarkOverlay(ow: Int): TextureOverlay {
+            val bmp = emblemBitmap()
+            val scale = (0.11f * ow) / bmp.width
+            val settings = OverlaySettings.Builder()
+                .setBackgroundFrameAnchor(0.94f, 0.92f)
+                .setOverlayFrameAnchor(1f, 1f)
+                .setScale(scale, scale)
+                .setAlphaScale(0.75f)
+                .build()
+            return BitmapOverlay.createStaticBitmapOverlay(bmp, settings)
+        }
+
+        private fun emblemBitmap(): Bitmap {
+            val src = BitmapFactory.decodeResource(appRes!!, R.drawable.cg_emblem)
+            val out = Bitmap.createBitmap(src.width, src.height, Bitmap.Config.ARGB_8888)
+            val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                colorFilter = PorterDuffColorFilter(Color.WHITE, PorterDuff.Mode.SRC_IN)
+            }
+            Canvas(out).drawBitmap(src, 0f, 0f, paint)
+            return out
+        }
+
+        /** Preenchido pelo app (recursos) antes de exportar. */
+        var appRes: android.content.res.Resources? = null
+
+        private fun styled(text: String, color: Int): SpannableString {
+            val s = SpannableString(text)
+            s.setSpan(ForegroundColorSpan(color), 0, s.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+            s.setSpan(BackgroundColorSpan(0x66000000), 0, s.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+            return s
+        }
+
+        private fun textOverlay(t: TextItem, oh: Int): TextureOverlay {
+            val shown = styled(t.text.ifBlank { " " }, t.color)
+            val hidden = SpannableString(" ")
+            val scale = (t.sizePct / 100f * oh) / TextOverlay.TEXT_SIZE_PIXELS
+            val settings = OverlaySettings.Builder()
+                .setBackgroundFrameAnchor(0f, t.yPos)
+                .setOverlayFrameAnchor(0f, 0f)
+                .setScale(scale, scale)
+                .build()
+            val startUs = t.startMs * 1000
+            val endUs = (t.startMs + t.durMs) * 1000
+            return object : TextOverlay() {
+                override fun getText(presentationTimeUs: Long): SpannableString =
+                    if (presentationTimeUs in startUs until endUs) shown else hidden
+
+                override fun getOverlaySettings(presentationTimeUs: Long): OverlaySettings = settings
+            }
+        }
+
+        private fun stampOverlay(p: Project, oh: Int): TextureOverlay? {
+            val starts = p.starts()
+            val texts = p.clips.map { c -> stampText(c).let { if (it.isBlank()) null else styled(it, Color.WHITE) } }
+            if (texts.all { it == null }) return null
+            val blank = SpannableString(" ")
+            val scale = (0.032f * oh) / TextOverlay.TEXT_SIZE_PIXELS
+            val settings = OverlaySettings.Builder()
+                .setBackgroundFrameAnchor(-0.96f, -0.94f)
+                .setOverlayFrameAnchor(-1f, -1f)
+                .setScale(scale, scale)
+                .build()
+            return object : TextOverlay() {
+                override fun getText(presentationTimeUs: Long): SpannableString {
+                    val ms = presentationTimeUs / 1000
+                    var idx = starts.indexOfLast { it <= ms }
+                    if (idx < 0) idx = 0
+                    return texts.getOrNull(idx) ?: blank
+                }
+
+                override fun getOverlaySettings(presentationTimeUs: Long): OverlaySettings = settings
+            }
+        }
+    }
+}

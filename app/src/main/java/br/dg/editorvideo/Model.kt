@@ -1,0 +1,112 @@
+package br.dg.editorvideo
+
+import android.net.Uri
+import kotlin.math.max
+
+enum class Kind { VIDEO, IMAGE }
+
+enum class Aspect(val label: String, val w: Int, val h: Int) {
+    AUTO("Original", 0, 0),
+    WIDE("16:9", 1280, 720),
+    TALL("9:16", 720, 1280),
+    SQUARE("1:1", 1080, 1080),
+}
+
+/** Ajustes de imagem de um clipe. Brilho e contraste em -1..1, saturação -100..100, matiz 0..360. */
+data class Fx(
+    val brightness: Float = 0f,
+    val contrast: Float = 0f,
+    val saturation: Float = 0f,
+    val hue: Float = 0f,
+) {
+    val isNeutral: Boolean
+        get() = brightness == 0f && contrast == 0f && saturation == 0f && hue == 0f
+}
+
+data class Clip(
+    val id: Long,
+    val uri: Uri,
+    val name: String,
+    val kind: Kind,
+    val srcDurMs: Long,
+    val inMs: Long,
+    val outMs: Long,
+    val speed: Float = 1f,
+    val volume: Float = 1f,
+    val muted: Boolean = false,
+    val fx: Fx = Fx(),
+    val takenAtMs: Long? = null,
+    val lat: Double? = null,
+    val lon: Double? = null,
+    val width: Int = 0,
+    val height: Int = 0,
+) {
+    /** Duração na linha do tempo (já considerando a velocidade). */
+    val durMs: Long
+        get() = (((outMs - inMs) / speed).toLong()).coerceAtLeast(1L)
+}
+
+data class AudioClip(
+    val id: Long,
+    val uri: Uri,
+    val name: String,
+    val srcDurMs: Long,
+    val inMs: Long,
+    val outMs: Long,
+    val startMs: Long = 0L,
+    val volume: Float = 1f,
+) {
+    val durMs: Long
+        get() = (outMs - inMs).coerceAtLeast(1L)
+}
+
+data class TextItem(
+    val id: Long,
+    val text: String,
+    val color: Int = 0xFFFFFFFF.toInt(),
+    val sizePct: Float = 7f,
+    /** -1 (base) .. 1 (topo) */
+    val yPos: Float = -0.7f,
+    val startMs: Long,
+    val durMs: Long = 3000L,
+)
+
+data class Project(
+    val clips: List<Clip> = emptyList(),
+    val audios: List<AudioClip> = emptyList(),
+    val texts: List<TextItem> = emptyList(),
+    val aspect: Aspect = Aspect.AUTO,
+    val watermark: Boolean = true,
+    val stamp: Boolean = false,
+) {
+    val videoTotalMs: Long get() = clips.sumOf { it.durMs }
+    val totalMs: Long get() = max(videoTotalMs, audios.maxOfOrNull { it.startMs + it.durMs } ?: 0L)
+
+    fun starts(): List<Long> {
+        var s = 0L
+        return clips.map { val r = s; s += it.durMs; r }
+    }
+}
+
+sealed interface Sel {
+    data class C(val id: Long) : Sel
+    data class A(val id: Long) : Sel
+    data class T(val id: Long) : Sel
+}
+
+sealed interface ExportUi {
+    data object Idle : ExportUi
+    data class Running(val progress: Float) : ExportUi
+    data class Done(val where: String, val uri: Uri?) : ExportUi
+    data class Failed(val msg: String) : ExportUi
+}
+
+/** Tamanho de saída (largura x altura, sempre pares). */
+fun outputSize(p: Project): Pair<Int, Int> {
+    if (p.aspect != Aspect.AUTO) return p.aspect.w to p.aspect.h
+    val c = p.clips.firstOrNull { it.width > 0 && it.height > 0 } ?: return 1280 to 720
+    val scale = minOf(1f, 1920f / max(c.width, c.height))
+    val w = ((c.width * scale).toInt() / 2) * 2
+    val h = ((c.height * scale).toInt() / 2) * 2
+    return max(w, 2) to max(h, 2)
+}

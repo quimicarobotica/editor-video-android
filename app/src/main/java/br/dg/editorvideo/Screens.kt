@@ -1,0 +1,759 @@
+@file:OptIn(ExperimentalMaterial3Api::class, UnstableApi::class)
+
+package br.dg.editorvideo
+
+import android.content.Intent
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.BiasAlignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ColorFilter
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.withStyle
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.lifecycle.viewmodel.compose.viewModel
+import androidx.media3.common.Player
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.effect.Brightness
+import androidx.media3.effect.Contrast
+import androidx.media3.effect.HslAdjustment
+import androidx.media3.ui.AspectRatioFrameLayout
+import androidx.media3.ui.PlayerView
+import kotlinx.coroutines.delay
+import kotlin.math.max
+import kotlin.math.min
+
+private fun fmtTime(ms: Long): String {
+    val t = max(0L, ms)
+    val m = t / 60000
+    val s = (t % 60000) / 1000
+    val d = (t % 1000) / 100
+    return "%d:%02d.%d".format(m, s, d)
+}
+
+@Composable
+private fun sliderColors() = SliderDefaults.colors(
+    thumbColor = Terra,
+    activeTrackColor = Terra,
+    inactiveTrackColor = PanelHi,
+)
+
+@Composable
+private fun Pill(text: String, selected: Boolean = false, primary: Boolean = false, onClick: () -> Unit) {
+    val bg = when {
+        primary -> Terra
+        selected -> Teal
+        else -> PanelHi
+    }
+    Box(
+        Modifier
+            .clip(RoundedCornerShape(18.dp))
+            .background(bg)
+            .clickable(onClick = onClick)
+            .padding(horizontal = 14.dp, vertical = 9.dp),
+    ) {
+        Text(
+            text,
+            color = if (primary) Color(0xFF2A1208) else TextHi,
+            fontSize = 13.sp,
+            fontWeight = if (primary || selected) FontWeight.SemiBold else FontWeight.Normal,
+            maxLines = 1,
+        )
+    }
+}
+
+@Composable
+private fun LSlider(
+    label: String,
+    value: Float,
+    range: ClosedFloatingPointRange<Float>,
+    fmt: (Float) -> String,
+    onChange: (Float) -> Unit,
+) {
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Text(label, color = TextLo, fontSize = 12.sp, modifier = Modifier.width(86.dp))
+        Slider(
+            value = value.coerceIn(range.start, range.endInclusive),
+            onValueChange = onChange,
+            valueRange = range,
+            modifier = Modifier.weight(1f),
+            colors = sliderColors(),
+        )
+        Text(fmt(value), fontSize = 12.sp, modifier = Modifier.width(56.dp), textAlign = TextAlign.End)
+    }
+}
+
+@Composable
+private fun SwitchRow(label: String, value: Boolean, onChange: (Boolean) -> Unit) {
+    Row(
+        Modifier.fillMaxWidth().padding(vertical = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(label, modifier = Modifier.weight(1f), fontSize = 14.sp)
+        Switch(
+            checked = value,
+            onCheckedChange = onChange,
+            colors = SwitchDefaults.colors(checkedTrackColor = Terra, checkedThumbColor = Color.White),
+        )
+    }
+}
+
+@Composable
+private fun Hint(text: String) {
+    Text(text, color = TextLo, fontSize = 13.sp, modifier = Modifier.padding(vertical = 14.dp))
+}
+
+// ======================================================================
+// Tela principal
+// ======================================================================
+
+@Composable
+fun EditorScreen(vm: EditorViewModel = viewModel()) {
+    val ctx = LocalContext.current
+    val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
+        if (uris.isNotEmpty()) vm.addMedia(uris)
+    }
+    var showIntro by remember { mutableStateOf(false) }
+    var playing by remember { mutableStateOf(false) }
+    DisposableEffect(vm.player) {
+        val l = object : Player.Listener {
+            override fun onIsPlayingChanged(isPlaying: Boolean) {
+                playing = isPlaying
+            }
+        }
+        vm.player.addListener(l)
+        onDispose { vm.player.removeListener(l) }
+    }
+    LaunchedEffect(vm.message) {
+        if (vm.message != null) {
+            delay(2500)
+            vm.message = null
+        }
+    }
+
+    Box(Modifier.fillMaxSize().background(Bg)) {
+        Column(Modifier.fillMaxSize()) {
+            TopBar(vm)
+            PreviewPlayer(vm, Modifier.fillMaxWidth().height(230.dp))
+            Transport(vm, playing)
+            Timeline(vm)
+            ActionBar(vm)
+            Box(Modifier.weight(1f).fillMaxWidth().background(Bg)) {
+                Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 12.dp)) {
+                    when (vm.tab) {
+                        0 -> MediaPanel(vm) { picker.launch(it) }
+                        1 -> ClipPanel(vm)
+                        2 -> AudioPanel(vm)
+                        3 -> TextPanel(vm)
+                        4 -> FilterPanel(vm)
+                        else -> BrandPanel(vm) { showIntro = true }
+                    }
+                    Spacer(Modifier.height(12.dp))
+                }
+            }
+            Tabs(vm)
+        }
+        vm.message?.let {
+            Box(
+                Modifier
+                    .align(Alignment.BottomCenter)
+                    .padding(bottom = 110.dp)
+                    .clip(RoundedCornerShape(20.dp))
+                    .background(Color(0xE6000000))
+                    .padding(horizontal = 16.dp, vertical = 10.dp),
+            ) { Text(it, fontSize = 13.sp) }
+        }
+    }
+
+    if (showIntro) IntroDialog(vm) { showIntro = false }
+
+    when (val e = vm.export) {
+        ExportUi.Idle -> {}
+        is ExportUi.Running -> AlertDialog(
+            onDismissRequest = {},
+            title = { Text("Exportando vídeo…") },
+            text = {
+                Column {
+                    LinearProgressIndicator(progress = { e.progress }, modifier = Modifier.fillMaxWidth(), color = Terra)
+                    Spacer(Modifier.height(8.dp))
+                    Text("${(e.progress * 100).toInt()}%  ·  mantenha o app aberto", color = TextLo, fontSize = 13.sp)
+                }
+            },
+            confirmButton = { TextButton(onClick = { vm.cancelExport() }) { Text("Cancelar") } },
+        )
+        is ExportUi.Done -> AlertDialog(
+            onDismissRequest = { vm.export = ExportUi.Idle },
+            title = { Text("Vídeo exportado") },
+            text = { Text("Salvo em: ${e.where}") },
+            confirmButton = {
+                TextButton(onClick = {
+                    e.uri?.let { u ->
+                        val i = Intent(Intent.ACTION_SEND).apply {
+                            type = "video/mp4"
+                            putExtra(Intent.EXTRA_STREAM, u)
+                            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                        }
+                        ctx.startActivity(Intent.createChooser(i, "Compartilhar vídeo"))
+                    }
+                    vm.export = ExportUi.Idle
+                }) { Text(if (e.uri != null) "Compartilhar" else "OK") }
+            },
+            dismissButton = { TextButton(onClick = { vm.export = ExportUi.Idle }) { Text("Fechar") } },
+        )
+        is ExportUi.Failed -> AlertDialog(
+            onDismissRequest = { vm.export = ExportUi.Idle },
+            title = { Text("Não foi possível exportar") },
+            text = { Text(e.msg) },
+            confirmButton = { TextButton(onClick = { vm.export = ExportUi.Idle }) { Text("OK") } },
+        )
+    }
+}
+
+@Composable
+private fun TopBar(vm: EditorViewModel) {
+    Row(
+        Modifier.fillMaxWidth().height(50.dp).padding(horizontal = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            buildAnnotatedString {
+                withStyle(SpanStyle(color = TextHi, fontWeight = FontWeight.Bold)) { append("dg.engenhar") }
+                withStyle(SpanStyle(color = Terra, fontWeight = FontWeight.Bold)) { append(".ia") }
+                withStyle(SpanStyle(color = TextLo)) { append("  editor") }
+            },
+            fontSize = 17.sp,
+            modifier = Modifier.weight(1f),
+        )
+        Pill("Exportar", primary = true) { vm.startExport() }
+    }
+}
+
+@Composable
+private fun Transport(vm: EditorViewModel, playing: Boolean) {
+    val total = max(vm.project.videoTotalMs, 1L)
+    Row(
+        Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 2.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Pill(if (playing) "⏸" else "▶", primary = true) {
+            val pl = vm.player
+            if (pl.isPlaying) {
+                pl.pause()
+            } else if (vm.project.clips.isNotEmpty()) {
+                if (pl.playbackState == Player.STATE_ENDED) vm.seekTo(0)
+                pl.play()
+            }
+        }
+        Slider(
+            value = min(vm.positionMs, total).toFloat(),
+            onValueChange = { vm.seekTo(it.toLong()) },
+            valueRange = 0f..total.toFloat(),
+            modifier = Modifier.weight(1f).padding(horizontal = 8.dp),
+            colors = sliderColors(),
+        )
+        Text("${fmtTime(vm.positionMs)} / ${fmtTime(vm.project.videoTotalMs)}", fontSize = 11.sp, color = TextLo)
+    }
+}
+
+@Composable
+private fun Tabs(vm: EditorViewModel) {
+    val names = listOf("Mídia", "Clipe", "Áudio", "Texto", "Filtros", "Marca")
+    Row(Modifier.fillMaxWidth().background(PanelBg)) {
+        names.forEachIndexed { i, n ->
+            Box(
+                Modifier
+                    .weight(1f)
+                    .height(48.dp)
+                    .clickable { vm.tab = i },
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    n,
+                    fontSize = 12.sp,
+                    color = if (vm.tab == i) Terra else TextLo,
+                    fontWeight = if (vm.tab == i) FontWeight.Bold else FontWeight.Normal,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun ActionBar(vm: EditorViewModel) {
+    Row(
+        Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 10.dp, vertical = 6.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Pill("✂ Dividir") { vm.split() }
+        Pill("⧉ Duplicar") { vm.duplicateSel() }
+        Pill("◀") { vm.moveSel(-1) }
+        Pill("▶") { vm.moveSel(1) }
+        Pill("🗑 Excluir") { vm.deleteSel() }
+    }
+}
+
+// ======================================================================
+// Pré-visualização
+// ======================================================================
+
+@Composable
+fun PreviewPlayer(vm: EditorViewModel, modifier: Modifier = Modifier) {
+    val player = vm.player
+    val p = vm.project
+    var curIdx by remember { mutableIntStateOf(0) }
+    val clipsNow by rememberUpdatedState(p.clips)
+    val density = LocalDensity.current
+
+    val structKey = p.clips.map { "${it.uri}|${it.inMs}|${it.outMs}|${it.kind}" }
+    LaunchedEffect(structKey) {
+        if (p.clips.isEmpty()) {
+            player.clearMediaItems()
+        } else {
+            val idx = player.currentMediaItemIndex.coerceIn(0, p.clips.size - 1)
+            val pos = max(0L, player.currentPosition)
+            player.setMediaItems(p.clips.map { vm.previewItem(it) }, idx, pos)
+            player.prepare()
+        }
+    }
+
+    val cur = p.clips.getOrNull(curIdx)
+    val paramKey = cur?.let { listOf(it.speed, it.volume, it.muted, it.fx, curIdx) }
+    LaunchedEffect(paramKey) {
+        if (cur != null) {
+            player.setPlaybackSpeed(if (cur.kind == Kind.VIDEO) cur.speed else 1f)
+            player.volume = if (cur.muted) 0f else min(1f, cur.volume)
+            try {
+                val fx = cur.fx
+                val list = mutableListOf<androidx.media3.common.Effect>()
+                if (fx.brightness != 0f) list += Brightness(fx.brightness)
+                if (fx.contrast != 0f) list += Contrast(fx.contrast)
+                if (fx.saturation != 0f || fx.hue != 0f) {
+                    list += HslAdjustment.Builder()
+                        .adjustSaturation(fx.saturation)
+                        .adjustHue(((fx.hue % 360f) + 360f) % 360f)
+                        .build()
+                }
+                player.setVideoEffects(list)
+            } catch (e: Exception) {
+                // efeitos na pré-visualização são opcionais
+            }
+        }
+    }
+
+    LaunchedEffect(player) {
+        while (true) {
+            delay(60)
+            val cs = clipsNow
+            if (cs.isNotEmpty()) {
+                val i = player.currentMediaItemIndex.coerceIn(0, cs.size - 1)
+                if (i != curIdx) curIdx = i
+                var start = 0L
+                for (k in 0 until i) start += cs[k].durMs
+                val sp = if (cs[i].kind == Kind.VIDEO) cs[i].speed else 1f
+                val within = (max(0L, player.currentPosition) / sp).toLong()
+                vm.positionMs = start + min(within, cs[i].durMs)
+            }
+        }
+    }
+
+    val (ow, oh) = outputSize(p)
+    val ar = ow.toFloat() / oh.toFloat()
+    BoxWithConstraints(modifier.background(Color.Black), contentAlignment = Alignment.Center) {
+        val w = minOf(maxWidth, maxHeight * ar)
+        val h = w / ar
+        Box(Modifier.size(w, h)) {
+            AndroidView(
+                factory = { c ->
+                    PlayerView(c).apply {
+                        useController = false
+                        resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
+                        this.player = player
+                    }
+                },
+                modifier = Modifier.fillMaxSize(),
+            )
+            if (p.clips.isEmpty()) {
+                Text(
+                    "Importe vídeos ou fotos na aba Mídia",
+                    color = TextLo,
+                    fontSize = 13.sp,
+                    modifier = Modifier.align(Alignment.Center),
+                )
+            }
+            if (p.watermark && p.clips.isNotEmpty()) {
+                androidx.compose.foundation.Image(
+                    painter = painterResource(R.drawable.cg_emblem),
+                    contentDescription = null,
+                    contentScale = ContentScale.Fit,
+                    colorFilter = ColorFilter.tint(Color.White),
+                    alpha = 0.75f,
+                    modifier = Modifier.align(Alignment.TopEnd).padding(w * 0.03f).width(w * 0.11f),
+                )
+            }
+            if (p.stamp && cur != null) {
+                val s = Exporter.stampText(cur)
+                if (s.isNotBlank()) {
+                    Text(
+                        s,
+                        color = Color.White,
+                        fontSize = with(density) { (h.toPx() * 0.032f).toSp() },
+                        modifier = Modifier
+                            .align(Alignment.BottomStart)
+                            .padding(w * 0.03f)
+                            .background(Color(0x66000000)),
+                    )
+                }
+            }
+            for (t in p.texts) {
+                if (vm.positionMs >= t.startMs && vm.positionMs < t.startMs + t.durMs) {
+                    Text(
+                        t.text,
+                        color = Color(t.color),
+                        fontSize = with(density) { (h.toPx() * t.sizePct / 100f).toSp() },
+                        fontWeight = FontWeight.Bold,
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier
+                            .align(BiasAlignment(0f, -t.yPos))
+                            .background(Color(0x66000000)),
+                    )
+                }
+            }
+        }
+    }
+}
+
+// ======================================================================
+// Linha do tempo
+// ======================================================================
+
+@Composable
+private fun Block(
+    w: Dp,
+    label: String,
+    color: Color,
+    selected: Boolean,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit,
+) {
+    val shape = RoundedCornerShape(6.dp)
+    Box(
+        modifier
+            .width(w)
+            .fillMaxHeight()
+            .padding(end = 2.dp)
+            .clip(shape)
+            .background(color)
+            .then(if (selected) Modifier.border(2.dp, Color.White, shape) else Modifier)
+            .clickable(onClick = onClick)
+            .padding(horizontal = 4.dp, vertical = 2.dp),
+    ) {
+        Text(label, color = Color.White, fontSize = 10.sp, maxLines = 1, overflow = TextOverflow.Clip)
+    }
+}
+
+@Composable
+private fun Timeline(vm: EditorViewModel) {
+    val p = vm.project
+    val pps = vm.pps
+    val scroll = rememberScrollState()
+    val density = LocalDensity.current
+    val contentW = (max(p.totalMs, 5000L) / 1000f * pps).dp + 140.dp
+    val starts = p.starts()
+    val sel = vm.sel
+
+    LaunchedEffect(vm.positionMs) {
+        if (vm.player.isPlaying) {
+            val x = with(density) { (vm.positionMs / 1000f * pps).dp.toPx() }.toInt()
+            if (x < scroll.value || x > scroll.value + 700) scroll.scrollTo(max(0, x - 200))
+        }
+    }
+
+    Column(Modifier.fillMaxWidth().background(PanelBg).padding(vertical = 4.dp)) {
+        Row(
+            Modifier.fillMaxWidth().padding(horizontal = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            Text("Linha do tempo", color = TextLo, fontSize = 11.sp, modifier = Modifier.weight(1f))
+            Pill("−") { vm.pps = max(12f, vm.pps / 1.3f) }
+            Pill("+") { vm.pps = min(160f, vm.pps * 1.3f) }
+        }
+        Box(Modifier.fillMaxWidth().height(116.dp).horizontalScroll(scroll)) {
+            Box(Modifier.width(contentW).fillMaxHeight()) {
+                // vídeo e fotos
+                Row(Modifier.padding(start = 8.dp, top = 4.dp).height(46.dp)) {
+                    p.clips.forEachIndexed { i, c ->
+                        val w = max(26f, c.durMs / 1000f * pps).dp
+                        val label = (if (c.kind == Kind.IMAGE) "🖼 " else "🎞 ") + (if (c.muted) "🔇 " else "") + c.name
+                        Block(w, label, Color(0xFF2F6FA8), sel == Sel.C(c.id)) {
+                            vm.selectAndSeek(Sel.C(c.id), starts[i])
+                        }
+                    }
+                }
+                // áudio
+                Box(Modifier.padding(start = 8.dp, top = 54.dp).height(26.dp).fillMaxWidth()) {
+                    p.audios.forEach { a ->
+                        val w = max(26f, a.durMs / 1000f * pps).dp
+                        Block(
+                            w, "🎵 " + a.name, AudioCol, sel == Sel.A(a.id),
+                            Modifier.offset(x = (a.startMs / 1000f * pps).dp),
+                        ) { vm.selectAndSeek(Sel.A(a.id), a.startMs) }
+                    }
+                }
+                // texto
+                Box(Modifier.padding(start = 8.dp, top = 84.dp).height(26.dp).fillMaxWidth()) {
+                    p.texts.forEach { t ->
+                        val w = max(26f, t.durMs / 1000f * pps).dp
+                        Block(
+                            w, "T " + t.text.replace("\n", " "), Color(0xFFB8672F), sel == Sel.T(t.id),
+                            Modifier.offset(x = (t.startMs / 1000f * pps).dp),
+                        ) { vm.selectAndSeek(Sel.T(t.id), t.startMs) }
+                    }
+                }
+                // cursor
+                Box(
+                    Modifier
+                        .offset(x = 8.dp + (vm.positionMs / 1000f * pps).dp)
+                        .width(2.dp)
+                        .fillMaxHeight()
+                        .background(Terra),
+                )
+            }
+        }
+    }
+}
+
+// ======================================================================
+// Painéis
+// ======================================================================
+
+@Composable
+private fun MediaPanel(vm: EditorViewModel, pick: (Array<String>) -> Unit) {
+    Spacer(Modifier.height(10.dp))
+    Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Pill("＋ Vídeo / Foto", primary = true) { pick(arrayOf("video/*", "image/*")) }
+        Pill("＋ Música / Áudio") { pick(arrayOf("audio/*")) }
+    }
+    Hint(
+        "Importe os arquivos e monte a sequência na linha do tempo. Toque num bloco para editar; " +
+            "use ✂ Dividir com o cursor no ponto de corte.",
+    )
+    Text("Projeto", color = TextLo, fontSize = 12.sp)
+    Text(
+        "${vm.project.clips.size} clipes · ${vm.project.audios.size} faixas de áudio · ${vm.project.texts.size} textos",
+        fontSize = 14.sp,
+    )
+}
+
+@Composable
+private fun ClipPanel(vm: EditorViewModel) {
+    val s = vm.sel as? Sel.C
+    val c = s?.let { vm.clip(it.id) }
+    if (c == null) return Hint("Toque num clipe de vídeo ou foto (faixa azul) na linha do tempo.")
+    Spacer(Modifier.height(6.dp))
+    Text(c.name, fontWeight = FontWeight.SemiBold, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+    if (c.kind == Kind.VIDEO) {
+        LSlider("Início", c.inMs.toFloat(), 0f..c.srcDurMs.toFloat(), { fmtTime(it.toLong()) }) { v ->
+            vm.updClip(c.id) { it.copy(inMs = min(v.toLong(), it.outMs - 200)) }
+        }
+        LSlider("Fim", c.outMs.toFloat(), 0f..c.srcDurMs.toFloat(), { fmtTime(it.toLong()) }) { v ->
+            vm.updClip(c.id) { it.copy(outMs = max(v.toLong(), it.inMs + 200)) }
+        }
+        LSlider("Velocidade", c.speed, 0.25f..4f, { "%.2f×".format(it) }) { v ->
+            vm.updClip(c.id) { it.copy(speed = v) }
+        }
+        LSlider("Volume", c.volume, 0f..2f, { "${(it * 100).toInt()}%" }) { v ->
+            vm.updClip(c.id) { it.copy(volume = v) }
+        }
+        SwitchRow("Silenciar clipe", c.muted) { v -> vm.updClip(c.id) { it.copy(muted = v) } }
+        Pill("🎵 Separar áudio do vídeo") { vm.extractAudio(c.id) }
+    } else {
+        LSlider("Duração", (c.outMs - c.inMs).toFloat(), 500f..20000f, { "%.1fs".format(it / 1000f) }) { v ->
+            vm.updClip(c.id) { it.copy(outMs = it.inMs + v.toLong()) }
+        }
+    }
+}
+
+@Composable
+private fun AudioPanel(vm: EditorViewModel) {
+    val c = (vm.sel as? Sel.C)?.let { vm.clip(it.id) }
+    if (c != null && c.kind == Kind.VIDEO) {
+        Spacer(Modifier.height(8.dp))
+        Pill("🎵 Separar áudio do clipe selecionado") { vm.extractAudio(c.id) }
+    }
+    val a = (vm.sel as? Sel.A)?.let { vm.audio(it.id) }
+    if (a == null) return Hint("Toque numa faixa de áudio (roxa). Importe músicas em Mídia ou separe o áudio de um vídeo.")
+    Spacer(Modifier.height(6.dp))
+    Text(a.name, fontWeight = FontWeight.SemiBold, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+    LSlider("Volume", a.volume, 0f..2f, { "${(it * 100).toInt()}%" }) { v -> vm.updAudio(a.id) { it.copy(volume = v) } }
+    LSlider("Início", a.startMs.toFloat(), 0f..max(vm.project.videoTotalMs, 1000L).toFloat(), { fmtTime(it.toLong()) }) { v ->
+        vm.updAudio(a.id) { it.copy(startMs = v.toLong()) }
+    }
+    LSlider("Corte início", a.inMs.toFloat(), 0f..a.srcDurMs.toFloat(), { fmtTime(it.toLong()) }) { v ->
+        vm.updAudio(a.id) { it.copy(inMs = min(v.toLong(), it.outMs - 200)) }
+    }
+    LSlider("Corte fim", a.outMs.toFloat(), 0f..a.srcDurMs.toFloat(), { fmtTime(it.toLong()) }) { v ->
+        vm.updAudio(a.id) { it.copy(outMs = max(v.toLong(), it.inMs + 200)) }
+    }
+    Hint("A prévia toca o vídeo; o áudio extra e a música entram na exportação.")
+}
+
+@Composable
+private fun TextPanel(vm: EditorViewModel) {
+    Spacer(Modifier.height(8.dp))
+    Pill("＋ Adicionar texto no cursor", primary = true) { vm.addText() }
+    val t = (vm.sel as? Sel.T)?.let { vm.text(it.id) }
+    if (t == null) return Hint("Toque numa faixa de texto (laranja) para editar.")
+    Spacer(Modifier.height(8.dp))
+    OutlinedTextField(
+        value = t.text,
+        onValueChange = { v -> vm.updText(t.id) { it.copy(text = v) } },
+        modifier = Modifier.fillMaxWidth(),
+        label = { Text("Texto") },
+    )
+    Spacer(Modifier.height(8.dp))
+    val cores = listOf(0xFFFFFFFF, 0xFFFFD93B, 0xFFD9774F, 0xFF3FB8B8, 0xFFFF5A5A, 0xFF111111)
+    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+        cores.forEach { cor ->
+            Box(
+                Modifier
+                    .size(34.dp)
+                    .clip(RoundedCornerShape(17.dp))
+                    .background(Color(cor))
+                    .then(if (t.color == cor.toInt()) Modifier.border(3.dp, Terra, RoundedCornerShape(17.dp)) else Modifier)
+                    .clickable { vm.updText(t.id) { it.copy(color = cor.toInt()) } },
+            )
+        }
+    }
+    LSlider("Tamanho", t.sizePct, 3f..20f, { "%.1f".format(it) }) { v -> vm.updText(t.id) { it.copy(sizePct = v) } }
+    LSlider("Posição", t.yPos, -0.95f..0.95f, { "%.2f".format(it) }) { v -> vm.updText(t.id) { it.copy(yPos = v) } }
+    LSlider("Início", t.startMs.toFloat(), 0f..max(vm.project.videoTotalMs, 1000L).toFloat(), { fmtTime(it.toLong()) }) { v ->
+        vm.updText(t.id) { it.copy(startMs = v.toLong()) }
+    }
+    LSlider("Duração", t.durMs.toFloat(), 500f..15000f, { "%.1fs".format(it / 1000f) }) { v ->
+        vm.updText(t.id) { it.copy(durMs = v.toLong()) }
+    }
+}
+
+@Composable
+private fun FilterPanel(vm: EditorViewModel) {
+    val c = (vm.sel as? Sel.C)?.let { vm.clip(it.id) }
+    if (c == null) return Hint("Toque num clipe de vídeo ou foto para ajustar a imagem.")
+    Spacer(Modifier.height(8.dp))
+    val presets = listOf(
+        "Original" to Fx(),
+        "P&B" to Fx(saturation = -100f),
+        "Vívido" to Fx(saturation = 40f, contrast = 0.15f),
+        "Cinema" to Fx(contrast = 0.2f, saturation = -15f, brightness = -0.05f),
+        "Claro" to Fx(brightness = 0.15f),
+        "Escuro" to Fx(brightness = -0.15f),
+        "Frio" to Fx(hue = 20f, saturation = 10f),
+        "Quente" to Fx(hue = 345f, saturation = 15f),
+    )
+    Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        presets.forEach { (n, fx) -> Pill(n, selected = c.fx == fx) { vm.updClip(c.id) { it.copy(fx = fx) } } }
+    }
+    LSlider("Brilho", c.fx.brightness, -1f..1f, { "%.2f".format(it) }) { v -> vm.updClip(c.id) { it.copy(fx = it.fx.copy(brightness = v)) } }
+    LSlider("Contraste", c.fx.contrast, -1f..1f, { "%.2f".format(it) }) { v -> vm.updClip(c.id) { it.copy(fx = it.fx.copy(contrast = v)) } }
+    LSlider("Saturação", c.fx.saturation, -100f..100f, { "${it.toInt()}" }) { v -> vm.updClip(c.id) { it.copy(fx = it.fx.copy(saturation = v)) } }
+    LSlider("Matiz", c.fx.hue, 0f..360f, { "${it.toInt()}°" }) { v -> vm.updClip(c.id) { it.copy(fx = it.fx.copy(hue = v)) } }
+    Hint("Ajustes mais finos (exposição, nitidez, balanço de cor, curvas) entram na próxima etapa.")
+}
+
+@Composable
+private fun BrandPanel(vm: EditorViewModel, onIntro: () -> Unit) {
+    Spacer(Modifier.height(6.dp))
+    SwitchRow("Marca d'água Coelho Guedes (emblema)", vm.project.watermark) { vm.setWatermark(it) }
+    SwitchRow("Carimbo de data, hora e GPS", vm.project.stamp) { vm.setStamp(it) }
+    Hint("O carimbo usa a data e a localização gravadas no próprio vídeo, quando existirem.")
+    Text("Formato do vídeo", color = TextLo, fontSize = 12.sp)
+    Spacer(Modifier.height(6.dp))
+    Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Aspect.entries.forEach { a -> Pill(a.label, selected = vm.project.aspect == a) { vm.setAspect(a) } }
+    }
+    Spacer(Modifier.height(14.dp))
+    Text("Modelo de fiscalização", color = TextLo, fontSize = 12.sp)
+    Spacer(Modifier.height(6.dp))
+    Pill("＋ Abertura de fiscalização CG", primary = true, onClick = onIntro)
+}
+
+@Composable
+private fun IntroDialog(vm: EditorViewModel, onClose: () -> Unit) {
+    var titulo by remember { mutableStateOf("") }
+    var emb by remember { mutableStateOf("") }
+    var local by remember { mutableStateOf("") }
+    var insp by remember { mutableStateOf(vm.savedInspector()) }
+    AlertDialog(
+        onDismissRequest = onClose,
+        title = { Text("Abertura de fiscalização") },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedTextField(titulo, { titulo = it }, label = { Text("Título") }, singleLine = true)
+                OutlinedTextField(emb, { emb = it }, label = { Text("Embarcação") }, singleLine = true)
+                OutlinedTextField(local, { local = it }, label = { Text("Local") }, singleLine = true)
+                OutlinedTextField(insp, { insp = it }, label = { Text("Inspetor / registro") })
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = {
+                vm.addIntro(titulo, emb, local, insp)
+                onClose()
+            }) { Text("Inserir no início") }
+        },
+        dismissButton = { TextButton(onClick = onClose) { Text("Cancelar") } },
+    )
+}
