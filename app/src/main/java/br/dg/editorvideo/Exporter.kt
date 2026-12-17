@@ -58,8 +58,41 @@ class Exporter(private val ctx: Context) {
     private var poll: Runnable? = null
     private var outFile: File? = null
 
+    @Volatile private var cancelled = false
+
+    /** Avisos para o usuário durante a exportação (ex.: detecção de voz indisponível). */
+    var onNote: (String) -> Unit = {}
+
     fun start(
         p: Project,
+        progress: (Float) -> Unit,
+        done: (String, Uri?) -> Unit,
+        fail: (String) -> Unit,
+    ) {
+        val needsDuck = p.duckMusic && p.audios.any { it.role == Role.MUSIC } && AudioAnalysis.hasVoiceSource(p)
+        if (!needsDuck) {
+            begin(p, null, progress, done, fail)
+            return
+        }
+        // Detecta onde há voz (decodifica o áudio) fora da thread principal.
+        Thread {
+            val plan = try {
+                AudioAnalysis.voiceMask(ctx, p)
+            } catch (e: Throwable) {
+                null
+            }
+            handler.post {
+                if (!cancelled) {
+                    if (plan == null) onNote("Não consegui detectar a voz: a música ficou sem redução automática")
+                    begin(p, plan, progress, done, fail)
+                }
+            }
+        }.start()
+    }
+
+    private fun begin(
+        p: Project,
+        duck: DuckPlan?,
         progress: (Float) -> Unit,
         done: (String, Uri?) -> Unit,
         fail: (String) -> Unit,
@@ -67,7 +100,7 @@ class Exporter(private val ctx: Context) {
         val out = File(ctx.cacheDir, "export_${System.currentTimeMillis()}.mp4")
         outFile = out
         val composition = try {
-            buildComposition(p)
+            buildComposition(p, duck)
         } catch (e: Exception) {
             fail("Erro ao montar o projeto: ${e.message}")
             return
@@ -117,6 +150,7 @@ class Exporter(private val ctx: Context) {
     }
 
     fun cancel() {
+        cancelled = true
         stopPoll()
         transformer?.cancel()
         outFile?.delete()
@@ -173,7 +207,7 @@ class Exporter(private val ctx: Context) {
             return parts.joinToString("  ·  ")
         }
 
-        fun buildComposition(p: Project): Composition {
+        fun buildComposition(p: Project, duck: DuckPlan? = null): Composition {
             val (ow, oh) = outputSize(p)
             val videoItems = p.clips.map { clipItem(it, ow, oh) }
             val sequences = mutableListOf(EditedMediaItemSequence.Builder(videoItems).build())
@@ -192,7 +226,7 @@ class Exporter(private val ctx: Context) {
                     val dur = min(a.durMs, limit - start)
                     if (dur < 100) continue
                     if (start > cursor) audioSeq.addGap((start - cursor) * 1000)
-                    audioSeq.addItem(audioItem(a, dur))
+                    audioSeq.addItem(audioItem(a, dur, start, duck))
                     cursor = start + dur
                     hasAudio = true
                 }
@@ -255,7 +289,7 @@ class Exporter(private val ctx: Context) {
             return b.build()
         }
 
-        private fun audioItem(a: AudioClip, durMs: Long): EditedMediaItem {
+        private fun audioItem(a: AudioClip, durMs: Long, startMs: Long, duck: DuckPlan?): EditedMediaItem {
             val mi = MediaItem.Builder().setUri(a.uri)
                 .setClippingConfiguration(
                     MediaItem.ClippingConfiguration.Builder()
@@ -265,11 +299,51 @@ class Exporter(private val ctx: Context) {
                 )
                 .build()
             val procs = mutableListOf<AudioProcessor>()
+            val itemDuck = if (a.role == Role.MUSIC) duck else null
+            if (!a.afx.isNeutral || itemDuck != null) procs += AudioFxProcessor(a.afx, durMs, itemDuck, startMs)
             if (a.volume != 1f) procs += volumeProcessor(a.volume)
             return EditedMediaItem.Builder(mi)
                 .setRemoveVideo(true)
                 .setEffects(Effects(procs, emptyList<Effect>()))
                 .build()
+        }
+
+        /** Gera um trecho curto (até [maxMs]) só do áudio, com os ajustes, para ouvir antes de exportar. */
+        fun renderAudioPreview(
+            ctx: Context,
+            a: AudioClip,
+            maxMs: Long,
+            done: (File) -> Unit,
+            fail: (String) -> Unit,
+        ): Transformer? {
+            val out = File(ctx.cacheDir, "aprev_${System.currentTimeMillis()}.mp4")
+            val dur = min(a.durMs, maxMs)
+            val item = try {
+                audioItem(if (dur < a.durMs) a.copy(afx = a.afx.copy(fadeOut = 0f)) else a, dur, 0L, null)
+            } catch (e: Exception) {
+                fail("Erro ao montar a prévia: ${e.message}")
+                return null
+            }
+            val t = Transformer.Builder(ctx)
+                .addListener(object : Transformer.Listener {
+                    override fun onCompleted(composition: Composition, exportResult: ExportResult) = done(out)
+
+                    override fun onError(composition: Composition, exportResult: ExportResult, exportException: ExportException) {
+                        out.delete()
+                        fail("Falha ao gerar a prévia: ${exportException.message}")
+                    }
+                })
+                .build()
+            try {
+                t.start(
+                    Composition.Builder(listOf(EditedMediaItemSequence.Builder(item).build())).build(),
+                    out.absolutePath,
+                )
+            } catch (e: Exception) {
+                fail("Falha ao gerar a prévia: ${e.message}")
+                return null
+            }
+            return t
         }
 
         /** Ganho de volume para áudio de 1 a 8 canais (mono, estéreo e 5.1/7.1). */

@@ -183,7 +183,12 @@ fun EditorScreen(vm: EditorViewModel = viewModel()) {
     // Ao sair do app (outra tela, ligação, botão Home) a prévia pausa e não toca em segundo plano.
     val lifecycleOwner = LocalLifecycleOwner.current
     DisposableEffect(lifecycleOwner) {
-        val obs = LifecycleEventObserver { _, ev -> if (ev == Lifecycle.Event.ON_STOP) vm.player.pause() }
+        val obs = LifecycleEventObserver { _, ev ->
+            if (ev == Lifecycle.Event.ON_STOP) {
+                vm.player.pause()
+                vm.stopAudioPreview()
+            }
+        }
         lifecycleOwner.lifecycle.addObserver(obs)
         onDispose { lifecycleOwner.lifecycle.removeObserver(obs) }
     }
@@ -663,21 +668,81 @@ private fun AudioPanel(vm: EditorViewModel) {
         Spacer(Modifier.height(8.dp))
         Pill("🎵 Separar áudio do clipe selecionado") { vm.extractAudio(c.id) }
     }
+    val p = vm.project
+    Spacer(Modifier.height(6.dp))
+    SwitchRow("Abaixar a música quando houver voz", p.duckMusic) { vm.setDuck(it) }
+    if (p.duckMusic) {
+        LSlider("Queda", p.duckDb, -24f..-4f, { "%.0f dB".format(it) }) { v -> vm.setDuckDb(v) }
+        Hint("A voz vem do áudio original dos clipes e das faixas marcadas como Voz. Vale só na exportação.")
+    }
     val a = (vm.sel as? Sel.A)?.let { vm.audio(it.id) }
     if (a == null) return Hint("Toque numa faixa de áudio (roxa). Importe músicas em Mídia ou separe o áudio de um vídeo.")
+    val afx = a.afx
+    fun up(f: (AFx) -> AFx) = vm.updAudio(a.id) { it.copy(afx = f(it.afx)) }
+
     Spacer(Modifier.height(6.dp))
     Text(a.name, fontWeight = FontWeight.SemiBold, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-    LSlider("Volume", a.volume, 0f..2f, { "${(it * 100).toInt()}%" }) { v -> vm.updAudio(a.id) { it.copy(volume = v) } }
-    LSlider("Início", a.startMs.toFloat(), 0f..max(vm.project.videoTotalMs, 1000L).toFloat(), { fmtTime(it.toLong()) }) { v ->
-        vm.updAudio(a.id) { it.copy(startMs = v.toLong()) }
+    Spacer(Modifier.height(6.dp))
+    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Pill("♪ Música", selected = a.role == Role.MUSIC) { vm.updAudio(a.id) { it.copy(role = Role.MUSIC) } }
+        Pill("🎙 Voz", selected = a.role == Role.VOICE) { vm.updAudio(a.id) { it.copy(role = Role.VOICE) } }
     }
-    LSlider("Corte início", a.inMs.toFloat(), 0f..a.srcDurMs.toFloat(), { fmtTime(it.toLong()) }) { v ->
-        vm.updAudio(a.id) { it.copy(inMs = min(v.toLong(), it.outMs - 200)) }
+    Spacer(Modifier.height(6.dp))
+    val presets = listOf(
+        "Original" to AFx(),
+        "Voz clara" to AFx(highpassHz = 110f, mid = 3f, treble = 2f, comp = 0.45f, gate = 0.2f),
+        "Vento e motor" to AFx(highpassHz = 200f, gate = 0.5f, comp = 0.3f),
+        "Nivelar volume" to AFx(comp = 0.75f),
+        "Música suave" to AFx(lowpassHz = 12000f, bass = 1.5f, comp = 0.2f, fadeIn = 1f, fadeOut = 1.5f),
+        "Rádio" to AFx(highpassHz = 350f, lowpassHz = 3400f, comp = 0.5f),
+        "Graves fortes" to AFx(bass = 6f, treble = 1f, comp = 0.3f),
+    )
+    Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        presets.forEach { (n, pr) -> Pill(n, selected = afx == pr) { up { pr } } }
     }
-    LSlider("Corte fim", a.outMs.toFloat(), 0f..a.srcDurMs.toFloat(), { fmtTime(it.toLong()) }) { v ->
-        vm.updAudio(a.id) { it.copy(outMs = max(v.toLong(), it.inMs + 200)) }
+    Spacer(Modifier.height(6.dp))
+    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Pill(
+            when (vm.audioPreview) {
+                0 -> "▶ Ouvir com ajustes"
+                1 -> "Gerando… (toque p/ cancelar)"
+                else -> "⏹ Parar"
+            },
+            primary = true,
+        ) { vm.toggleAudioPreview(a.id) }
+        Pill("Restaurar") { up { AFx() } }
     }
-    Hint("Faixas que se sobrepõem ficam em linhas separadas e tocam juntas na exportação. A prévia toca só o vídeo.")
+
+    FxGroup("Volume e corte", startOpen = true) {
+        LSlider("Volume", a.volume, 0f..2f, { "${(it * 100).toInt()}%" }) { v -> vm.updAudio(a.id) { it.copy(volume = v) } }
+        LSlider("Início", a.startMs.toFloat(), 0f..max(vm.project.videoTotalMs, 1000L).toFloat(), { fmtTime(it.toLong()) }) { v ->
+            vm.updAudio(a.id) { it.copy(startMs = v.toLong()) }
+        }
+        LSlider("Corte início", a.inMs.toFloat(), 0f..a.srcDurMs.toFloat(), { fmtTime(it.toLong()) }) { v ->
+            vm.updAudio(a.id) { it.copy(inMs = min(v.toLong(), it.outMs - 200)) }
+        }
+        LSlider("Corte fim", a.outMs.toFloat(), 0f..a.srcDurMs.toFloat(), { fmtTime(it.toLong()) }) { v ->
+            vm.updAudio(a.id) { it.copy(outMs = max(v.toLong(), it.inMs + 200)) }
+        }
+    }
+    FxGroup("Voz e ruído") {
+        LSlider("Cortar graves", afx.highpassHz, 0f..400f, { if (it < 40f) "desl." else "${it.toInt()} Hz" }) { v -> up { it.copy(highpassHz = v) } }
+        LSlider("Cortar agudos", afx.lowpassHz, 2000f..20000f, { if (it >= 19000f) "desl." else "${(it / 1000f).toInt()} kHz" }) { v -> up { it.copy(lowpassHz = v) } }
+        LSlider("Reduzir ruído", afx.gate, 0f..1f, { "${(it * 100).toInt()}%" }) { v -> up { it.copy(gate = v) } }
+    }
+    FxGroup("Equalizador") {
+        LSlider("Graves", afx.bass, -12f..12f, { "%+.0f dB".format(it) }) { v -> up { it.copy(bass = v) } }
+        LSlider("Médios", afx.mid, -12f..12f, { "%+.0f dB".format(it) }) { v -> up { it.copy(mid = v) } }
+        LSlider("Agudos", afx.treble, -12f..12f, { "%+.0f dB".format(it) }) { v -> up { it.copy(treble = v) } }
+    }
+    FxGroup("Dinâmica") {
+        LSlider("Nivelar volume", afx.comp, 0f..1f, { "${(it * 100).toInt()}%" }) { v -> up { it.copy(comp = v) } }
+    }
+    FxGroup("Fades") {
+        LSlider("Entrada", afx.fadeIn, 0f..5f, { "%.1f s".format(it) }) { v -> up { it.copy(fadeIn = v) } }
+        LSlider("Saída", afx.fadeOut, 0f..5f, { "%.1f s".format(it) }) { v -> up { it.copy(fadeOut = v) } }
+    }
+    Hint("Faixas que se sobrepõem tocam juntas na exportação. A prévia do vídeo não toca as faixas: use \"Ouvir com ajustes\". \"Reduzir ruído\" abaixa o som nas pausas (bom para chiado e motor constante); não remove ruído durante a fala.")
 }
 
 @Composable

@@ -10,7 +10,10 @@ import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.Typeface
+import android.media.AudioFocusRequest
+import android.media.AudioManager
 import android.media.MediaMetadataRetriever
+import android.media.MediaPlayer
 import android.net.Uri
 import android.provider.OpenableColumns
 import android.text.TextUtils
@@ -30,6 +33,7 @@ import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.extractor.DefaultExtractorsFactory
 import androidx.media3.extractor.jpeg.JpegExtractor
+import androidx.media3.transformer.Transformer
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -92,12 +96,13 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
         // O projeto começa vazio a cada processo, então nada aqui está em uso.
         viewModelScope.launch(Dispatchers.IO) {
             ctx.cacheDir.listFiles()?.forEach { f ->
-                if (f.isFile && (f.name.startsWith("export_") || f.name.startsWith("intro_"))) f.delete()
+                if (f.isFile && (f.name.startsWith("export_") || f.name.startsWith("intro_") || f.name.startsWith("aprev_"))) f.delete()
             }
         }
     }
 
     override fun onCleared() {
+        stopAudioPreview()
         player.release()
         exporter?.cancel()
     }
@@ -254,6 +259,8 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
     fun setAspect(a: Aspect) = edit { it.copy(aspect = a) }
     fun setWatermark(v: Boolean) = edit { it.copy(watermark = v) }
     fun setStamp(v: Boolean) = edit { it.copy(stamp = v) }
+    fun setDuck(on: Boolean) = edit { it.copy(duckMusic = on) }
+    fun setDuckDb(db: Float) = edit { it.copy(duckDb = db) }
 
     fun split() {
         val s = sel
@@ -335,7 +342,7 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
         if (c.speed != 1f) return toast("Use velocidade 1× antes de separar o áudio")
         if (c.muted) return toast("O áudio deste clipe já foi separado")
         val start = project.starts()[project.clips.indexOfFirst { it.id == clipId }]
-        val a = AudioClip(id(), c.uri, "Áudio de ${c.name}", c.srcDurMs, c.inMs, c.outMs, start, c.volume)
+        val a = AudioClip(id(), c.uri, "Áudio de ${c.name}", c.srcDurMs, c.inMs, c.outMs, start, c.volume, role = Role.VOICE)
         edit { p -> p.copy(audios = p.audios + a, clips = p.clips.map { if (it.id == clipId) it.copy(muted = true) else it }) }
         sel = Sel.A(a.id)
         tab = 2
@@ -388,6 +395,93 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
             is Sel.T -> 3
         }
         seekTo(ms)
+    }
+
+    // ---------- Prévia de áudio (com os ajustes) ----------
+
+    /** 0 = parado, 1 = gerando o trecho, 2 = tocando. */
+    var audioPreview by mutableStateOf(0)
+        private set
+    private var aTransformer: Transformer? = null
+    private var aPlayer: MediaPlayer? = null
+    private var aFocus: AudioFocusRequest? = null
+    private var aFile: File? = null
+
+    fun toggleAudioPreview(id: Long) {
+        if (audioPreview != 0) {
+            stopAudioPreview()
+            return
+        }
+        val a = audio(id) ?: return
+        player.pause()
+        audioPreview = 1
+        toast("Gerando prévia do áudio (até 20 s)…")
+        aTransformer = Exporter.renderAudioPreview(
+            ctx, a, 20_000L,
+            done = { f -> playAudioFile(f) },
+            fail = { m ->
+                audioPreview = 0
+                toast(m)
+            },
+        )
+        if (aTransformer == null) audioPreview = 0
+    }
+
+    private fun playAudioFile(f: File) {
+        if (audioPreview != 1) {
+            f.delete()
+            return
+        }
+        aFile = f
+        val attrs = android.media.AudioAttributes.Builder()
+            .setUsage(android.media.AudioAttributes.USAGE_MEDIA)
+            .setContentType(android.media.AudioAttributes.CONTENT_TYPE_MUSIC)
+            .build()
+        try {
+            val am = ctx.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+            val req = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT)
+                .setAudioAttributes(attrs)
+                .setOnAudioFocusChangeListener { change ->
+                    if (change == AudioManager.AUDIOFOCUS_LOSS || change == AudioManager.AUDIOFOCUS_LOSS_TRANSIENT) {
+                        stopAudioPreview()
+                    }
+                }
+                .build()
+            am.requestAudioFocus(req)
+            aFocus = req
+            val mp = MediaPlayer()
+            aPlayer = mp
+            mp.setAudioAttributes(attrs)
+            mp.setDataSource(f.absolutePath)
+            mp.setOnCompletionListener { stopAudioPreview() }
+            mp.setOnErrorListener { _, _, _ ->
+                stopAudioPreview()
+                true
+            }
+            mp.prepare()
+            mp.start()
+            audioPreview = 2
+        } catch (e: Exception) {
+            stopAudioPreview()
+            toast("Não consegui tocar a prévia do áudio")
+        }
+    }
+
+    fun stopAudioPreview() {
+        try { aTransformer?.cancel() } catch (_: Exception) {}
+        aTransformer = null
+        aPlayer?.let {
+            try { it.stop() } catch (_: Exception) {}
+            try { it.release() } catch (_: Exception) {}
+        }
+        aPlayer = null
+        aFocus?.let {
+            try { (ctx.getSystemService(Context.AUDIO_SERVICE) as AudioManager).abandonAudioFocusRequest(it) } catch (_: Exception) {}
+        }
+        aFocus = null
+        aFile?.delete()
+        aFile = null
+        audioPreview = 0
     }
 
     // ---------- Modelo de fiscalização ----------
@@ -453,11 +547,13 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
         if (project.clips.isEmpty()) return toast("Adicione um vídeo ou uma foto")
         // Libera os decodificadores da prévia: o hardware de vídeo é limitado e compartilhado
         // com outros apps (câmera, players). A prévia volta ao fim da exportação.
+        stopAudioPreview()
         player.pause()
         player.stop()
         Exporter.appRes = ctx.resources
         export = ExportUi.Running(0f)
         exporter = Exporter(ctx).also {
+            it.onNote = { m -> toast(m) }
             it.start(
                 project,
                 progress = { pr -> if (export is ExportUi.Running) export = ExportUi.Running(pr) },

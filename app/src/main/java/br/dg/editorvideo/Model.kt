@@ -62,6 +62,28 @@ data class Clip(
         get() = (((outMs - inMs) / speed).toLong()).coerceAtLeast(1L)
 }
 
+/** Música (pode ser abaixada sob a voz) ou voz (áudio original, fala). */
+enum class Role { MUSIC, VOICE }
+
+/**
+ * Ajustes de áudio de uma faixa.
+ * Corte de graves: 0 (desligado) ou 40..400 Hz. Corte de agudos: 2000..20000 Hz (20000 = desligado).
+ * Graves, médios e agudos em dB (-12..12). Ruído (porta) e compressor: 0..1. Fades em segundos.
+ */
+data class AFx(
+    val highpassHz: Float = 0f,
+    val lowpassHz: Float = 20000f,
+    val bass: Float = 0f,
+    val mid: Float = 0f,
+    val treble: Float = 0f,
+    val gate: Float = 0f,
+    val comp: Float = 0f,
+    val fadeIn: Float = 0f,
+    val fadeOut: Float = 0f,
+) {
+    val isNeutral: Boolean get() = this == AFx()
+}
+
 data class AudioClip(
     val id: Long,
     val uri: Uri,
@@ -71,6 +93,8 @@ data class AudioClip(
     val outMs: Long,
     val startMs: Long = 0L,
     val volume: Float = 1f,
+    val afx: AFx = AFx(),
+    val role: Role = Role.MUSIC,
 ) {
     val durMs: Long
         get() = (outMs - inMs).coerceAtLeast(1L)
@@ -115,6 +139,8 @@ data class Project(
     val aspect: Aspect = Aspect.AUTO,
     val watermark: Boolean = true,
     val stamp: Boolean = false,
+    val duckMusic: Boolean = false,
+    val duckDb: Float = -12f,
 ) {
     val videoTotalMs: Long get() = clips.sumOf { it.durMs }
     val totalMs: Long get() = max(videoTotalMs, audios.maxOfOrNull { it.startMs + it.durMs } ?: 0L)
