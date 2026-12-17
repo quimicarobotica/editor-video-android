@@ -40,3 +40,11 @@ Desde a v0.1.2: faixas de áudio sobrepostas tocam juntas (mixagem) e a exporta�
 3. Áudio: normalização, equalizador, compressor, redução de ruído, redução automática da música
 4. Música gerada por estilo e legendas automáticas (offline)
 5. Desfoque de rostos e placas, estabilização, chroma key
+
+## Etapa 3 — Áudio (v0.3.0)
+
+- Cada faixa de áudio tem papel **Música** ou **Voz** (o áudio separado de um vídeo vira Voz).
+- Presets: Original, Voz clara, Vento e motor, Nivelar volume, Música suave, Rádio, Graves fortes.
+- Ajustes: cortar graves/agudos, reduzir ruído (porta de ruído, não remoção espectral), equalizador de 3 bandas, compressor, fades.
+- **Abaixar a música quando houver voz**: a voz é detectada ao exportar (áudio original dos clipes e faixas Voz) e a música cai pelo valor escolhido.
+- **Ouvir com ajustes**: gera um trecho de até 20 s da faixa com os efeitos. A prévia do vídeo não toca as faixas extras.
