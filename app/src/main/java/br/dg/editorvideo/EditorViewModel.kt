@@ -107,9 +107,80 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
         exporter?.cancel()
     }
 
+    // ---------- Desfazer / refazer ----------
+    private val undoStack = ArrayDeque<Project>()
+    private val redoStack = ArrayDeque<Project>()
+    private var lastEditAt = 0L
+    var canUndo by mutableStateOf(false)
+        private set
+    var canRedo by mutableStateOf(false)
+        private set
+
+    /** Toda alteração do projeto passa aqui. Ajustes seguidos (arrastar um controle) viram um só passo. */
     private fun edit(f: (Project) -> Project) {
-        project = f(project)
+        val old = project
+        val new = f(old)
+        if (new == old) return
+        val now = android.os.SystemClock.uptimeMillis()
+        if (now - lastEditAt > 700 || undoStack.isEmpty()) {
+            undoStack.addLast(old)
+            if (undoStack.size > 60) undoStack.removeFirst()
+        }
+        lastEditAt = now
+        redoStack.clear()
+        project = new
+        syncHistory()
     }
+
+    private fun syncHistory() {
+        canUndo = undoStack.isNotEmpty()
+        canRedo = redoStack.isNotEmpty()
+    }
+
+    fun undo() {
+        val prev = undoStack.removeLastOrNull() ?: return toast("Nada para desfazer")
+        redoStack.addLast(project)
+        restore(prev)
+    }
+
+    fun redo() {
+        val next = redoStack.removeLastOrNull() ?: return toast("Nada para refazer")
+        undoStack.addLast(project)
+        restore(next)
+    }
+
+    private fun restore(p: Project) {
+        project = p
+        lastEditAt = 0L
+        val s = sel
+        val exists = when (s) {
+            is Sel.C -> clip(s.id) != null
+            is Sel.A -> audio(s.id) != null
+            is Sel.T -> text(s.id) != null
+            null -> true
+        }
+        if (!exists) sel = null
+        positionMs = min(positionMs, project.totalMs)
+        syncHistory()
+    }
+
+    val isEmpty: Boolean get() = project.clips.isEmpty() && project.audios.isEmpty() && project.texts.isEmpty()
+
+    // ---------- Meus vídeos ----------
+    var showLibrary by mutableStateOf(false)
+    var library by mutableStateOf<List<Exported>?>(null)
+        private set
+
+    fun openLibrary() {
+        showLibrary = true
+        library = null
+        viewModelScope.launch {
+            library = withContext(Dispatchers.IO) { Library.list(ctx) }
+        }
+    }
+
+    /** Texto aberto na caixa de edição (o teclado não cobre a tela de edição). */
+    var editingText by mutableStateOf<Long?>(null)
 
     fun toast(m: String) {
         message = m
@@ -124,8 +195,9 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
                 toast("Não consegui ler os arquivos")
                 return@launch
             }
-            var p = project
             var last: Sel? = sel
+            edit { p0 ->
+            var p = p0
             for (it in items) {
                 when (it) {
                     is Clip -> {
@@ -138,8 +210,11 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
                     }
                 }
             }
-            project = p
+            p
+            }
             sel = last
+            val bad = uris.size - items.size
+            if (bad > 0) toast("$bad de ${uris.size} arquivos não puderam ser lidos")
         }
     }
 
@@ -354,6 +429,7 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
         edit { p -> p.copy(texts = p.texts + t) }
         sel = Sel.T(t.id)
         tab = 3
+        editingText = t.id
     }
 
     // ---------- Reprodução ----------

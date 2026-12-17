@@ -187,11 +187,11 @@ class Exporter(private val ctx: Context) {
             src.delete()
             "Filmes/EditorDG/$name" to uri
         } else {
-            val dir = ctx.getExternalFilesDir(Environment.DIRECTORY_MOVIES) ?: ctx.filesDir
-            val dst = File(dir, name)
+            // Android 8/9: pasta do próprio app; aberto/compartilhado por FileProvider.
+            val dst = File(Library.legacyDir(ctx), name)
             src.copyTo(dst, overwrite = true)
             src.delete()
-            dst.absolutePath to null
+            dst.absolutePath to Library.uriForFile(ctx, dst)
         }
     }
 

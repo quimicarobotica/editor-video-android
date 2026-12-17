@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<paths>
+    <!-- Android 8 e 9: vídeos exportados ficam em Android/data/br.dg.editorvideo/files/Movies -->
+    <external-files-path name="movies" path="Movies/" />
+</paths>

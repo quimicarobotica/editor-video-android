@@ -2,7 +2,21 @@
 
 package br.dg.editorvideo
 
-import android.content.Intent
+import android.app.Activity
+import android.widget.Toast
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.runtime.produceState
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
@@ -106,7 +120,7 @@ private fun Pill(text: String, selected: Boolean = false, primary: Boolean = fal
             .clip(RoundedCornerShape(18.dp))
             .background(bg)
             .clickable(onClick = onClick)
-            .padding(horizontal = 14.dp, vertical = 9.dp),
+            .padding(horizontal = 14.dp, vertical = 11.dp),
     ) {
         Text(
             text,
@@ -127,7 +141,7 @@ private fun LSlider(
     onChange: (Float) -> Unit,
 ) {
     Row(verticalAlignment = Alignment.CenterVertically) {
-        Text(label, color = TextLo, fontSize = 12.sp, modifier = Modifier.width(86.dp))
+        Text(label, color = TextLo, fontSize = 12.sp, modifier = Modifier.width(96.dp), maxLines = 2)
         Slider(
             value = value.coerceIn(range.start, range.endInclusive),
             onValueChange = onChange,
@@ -170,6 +184,9 @@ fun EditorScreen(vm: EditorViewModel = viewModel()) {
         if (uris.isNotEmpty()) vm.addMedia(uris)
     }
     var showIntro by remember { mutableStateOf(false) }
+    var showExit by remember { mutableStateOf(false) }
+    // Voltar não fecha o editor sem perguntar: o projeto fica só na memória.
+    BackHandler(enabled = !vm.isEmpty) { showExit = true }
     var playing by remember { mutableStateOf(false) }
     DisposableEffect(vm.player) {
         val l = object : Player.Listener {
@@ -206,10 +223,12 @@ fun EditorScreen(vm: EditorViewModel = viewModel()) {
         }
     }
 
-    Box(Modifier.fillMaxSize().background(Bg)) {
+    BoxWithConstraints(Modifier.fillMaxSize().background(Bg)) {
+        // Em telas baixas a prévia encolhe para sobrar espaço aos painéis.
+        val previewH = (maxHeight * 0.3f).coerceIn(150.dp, 250.dp)
         Column(Modifier.fillMaxSize()) {
             TopBar(vm)
-            PreviewPlayer(vm, Modifier.fillMaxWidth().height(230.dp))
+            PreviewPlayer(vm, Modifier.fillMaxWidth().height(previewH))
             Transport(vm, playing)
             Timeline(vm)
             ActionBar(vm)
@@ -241,6 +260,22 @@ fun EditorScreen(vm: EditorViewModel = viewModel()) {
     }
 
     if (showIntro) IntroDialog(vm) { showIntro = false }
+    if (vm.showLibrary) LibraryDialog(vm)
+    vm.editingText?.let { id -> TextEditDialog(vm, id) }
+    if (showExit) {
+        AlertDialog(
+            onDismissRequest = { showExit = false },
+            title = { Text("Sair do editor?") },
+            text = { Text("O projeto em edição não fica salvo ao sair. Exporte antes se quiser guardar o vídeo.") },
+            confirmButton = {
+                TextButton(onClick = {
+                    showExit = false
+                    (ctx as? Activity)?.finish()
+                }) { Text("Sair") }
+            },
+            dismissButton = { TextButton(onClick = { showExit = false }) { Text("Continuar editando") } },
+        )
+    }
 
     when (val e = vm.export) {
         ExportUi.Idle -> {}
@@ -258,22 +293,29 @@ fun EditorScreen(vm: EditorViewModel = viewModel()) {
         )
         is ExportUi.Done -> AlertDialog(
             onDismissRequest = { vm.export = ExportUi.Idle },
-            title = { Text("Vídeo exportado") },
-            text = { Text("Salvo em: ${e.where}") },
-            confirmButton = {
-                TextButton(onClick = {
+            title = { Text("Vídeo exportado ✓") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        if (android.os.Build.VERSION.SDK_INT >= 29) "Salvo no álbum EditorDG da galeria." else "Salvo na pasta do app.",
+                        fontSize = 14.sp,
+                    )
+                    Text(e.where, color = TextLo, fontSize = 12.sp)
                     e.uri?.let { u ->
-                        val i = Intent(Intent.ACTION_SEND).apply {
-                            type = "video/mp4"
-                            putExtra(Intent.EXTRA_STREAM, u)
-                            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                        Pill("▶  Abrir vídeo", primary = true) {
+                            if (!Library.open(ctx, u)) Toast.makeText(ctx, "Nenhum app para abrir vídeos", Toast.LENGTH_SHORT).show()
                         }
-                        ctx.startActivity(Intent.createChooser(i, "Compartilhar vídeo"))
+                        Pill("↗  Compartilhar") {
+                            if (!Library.share(ctx, u)) Toast.makeText(ctx, "Nenhum app para compartilhar", Toast.LENGTH_SHORT).show()
+                        }
                     }
-                    vm.export = ExportUi.Idle
-                }) { Text(if (e.uri != null) "Compartilhar" else "OK") }
+                    Pill("📁  Meus vídeos (pasta EditorDG)") {
+                        vm.export = ExportUi.Idle
+                        vm.openLibrary()
+                    }
+                }
             },
-            dismissButton = { TextButton(onClick = { vm.export = ExportUi.Idle }) { Text("Fechar") } },
+            confirmButton = { TextButton(onClick = { vm.export = ExportUi.Idle }) { Text("Fechar") } },
         )
         is ExportUi.Failed -> AlertDialog(
             onDismissRequest = { vm.export = ExportUi.Idle },
@@ -299,6 +341,8 @@ private fun TopBar(vm: EditorViewModel) {
             fontSize = 17.sp,
             modifier = Modifier.weight(1f),
         )
+        Pill("📁") { vm.openLibrary() }
+        Spacer(Modifier.width(8.dp))
         Pill("Exportar", primary = true) { vm.startExport() }
     }
 }
@@ -359,10 +403,12 @@ private fun ActionBar(vm: EditorViewModel) {
         Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 10.dp, vertical = 6.dp),
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
+        Pill("↶ Desfazer", selected = false) { vm.undo() }
+        Pill("↷ Refazer") { vm.redo() }
         Pill("✂ Dividir") { vm.split() }
         Pill("⧉ Duplicar") { vm.duplicateSel() }
-        Pill("◀") { vm.moveSel(-1) }
-        Pill("▶") { vm.moveSel(1) }
+        Pill("⇠ Mover") { vm.moveSel(-1) }
+        Pill("Mover ⇢") { vm.moveSel(1) }
         Pill("🗑 Excluir") { vm.deleteSel() }
     }
 }
@@ -551,7 +597,8 @@ private fun Timeline(vm: EditorViewModel) {
     LaunchedEffect(vm.positionMs) {
         if (vm.player.isPlaying) {
             val x = with(density) { (vm.positionMs / 1000f * pps).dp.toPx() }.toInt()
-            if (x < scroll.value || x > scroll.value + 700) scroll.scrollTo(max(0, x - 200))
+            val vw = if (scroll.viewportSize > 0) scroll.viewportSize else 700
+            if (x < scroll.value || x > scroll.value + vw - 40) scroll.scrollTo(max(0, x - vw / 4))
         }
     }
 
@@ -565,8 +612,20 @@ private fun Timeline(vm: EditorViewModel) {
             Pill("−") { vm.pps = max(12f, vm.pps / 1.3f) }
             Pill("+") { vm.pps = min(160f, vm.pps * 1.3f) }
         }
-        Box(Modifier.fillMaxWidth().height((88 + 28 * laneCount).dp).horizontalScroll(scroll)) {
-            Box(Modifier.width(contentW).fillMaxHeight()) {
+        // Até 3 faixas de áudio visíveis; além disso a linha do tempo rola na vertical.
+        val fullH = (88 + 28 * laneCount).dp
+        val shownH = (88 + 28 * min(laneCount, 3)).dp
+        Box(Modifier.fillMaxWidth().height(shownH).verticalScroll(rememberScrollState())) {
+        Box(Modifier.fillMaxWidth().height(fullH).horizontalScroll(scroll)) {
+            Box(
+                Modifier.width(contentW).fillMaxHeight().pointerInput(pps) {
+                    // Toque numa área vazia move o cursor para aquele ponto.
+                    detectTapGestures { off ->
+                        val sec = (off.x.toDp().value - 8f) / pps
+                        vm.seekTo((sec * 1000f).toLong().coerceAtLeast(0L))
+                    }
+                },
+            ) {
                 // vídeo e fotos
                 Row(Modifier.padding(start = 8.dp, top = 4.dp).height(46.dp)) {
                     p.clips.forEachIndexed { i, c ->
@@ -606,6 +665,7 @@ private fun Timeline(vm: EditorViewModel) {
                         .background(Terra),
                 )
             }
+        }
         }
     }
 }
@@ -752,12 +812,14 @@ private fun TextPanel(vm: EditorViewModel) {
     val t = (vm.sel as? Sel.T)?.let { vm.text(it.id) }
     if (t == null) return Hint("Toque numa faixa de texto (laranja) para editar.")
     Spacer(Modifier.height(8.dp))
-    OutlinedTextField(
-        value = t.text,
-        onValueChange = { v -> vm.updText(t.id) { it.copy(text = v) } },
-        modifier = Modifier.fillMaxWidth(),
-        label = { Text("Texto") },
-    )
+    Row(
+        Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp)).background(PanelHi)
+            .clickable { vm.editingText = t.id }.padding(12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(t.text.ifBlank { "(vazio)" }, fontSize = 14.sp, modifier = Modifier.weight(1f), maxLines = 2, overflow = TextOverflow.Ellipsis)
+        Text("✎ Editar", color = Terra, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+    }
     Spacer(Modifier.height(8.dp))
     val cores = listOf(0xFFFFFFFF, 0xFFFFD93B, 0xFFD9774F, 0xFF3FB8B8, 0xFFFF5A5A, 0xFF111111)
     Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -896,4 +958,110 @@ private fun IntroDialog(vm: EditorViewModel, onClose: () -> Unit) {
         },
         dismissButton = { TextButton(onClick = onClose) { Text("Cancelar") } },
     )
+}
+
+@Composable
+private fun TextEditDialog(vm: EditorViewModel, id: Long) {
+    val t = vm.text(id)
+    if (t == null) {
+        LaunchedEffect(id) { vm.editingText = null }
+        return
+    }
+    AlertDialog(
+        onDismissRequest = { vm.editingText = null },
+        title = { Text("Texto na tela") },
+        text = {
+            OutlinedTextField(
+                value = t.text,
+                onValueChange = { v -> vm.updText(id) { it.copy(text = v) } },
+                modifier = Modifier.fillMaxWidth(),
+                minLines = 2,
+                maxLines = 5,
+            )
+        },
+        confirmButton = { TextButton(onClick = { vm.editingText = null }) { Text("OK") } },
+    )
+}
+
+private fun fmtBytes(b: Long): String = when {
+    b >= 1_000_000_000L -> "%.1f GB".format(b / 1e9)
+    b >= 1_000_000L -> "%.0f MB".format(b / 1e6)
+    else -> "%.0f kB".format(b / 1e3)
+}
+
+@Composable
+private fun LibraryDialog(vm: EditorViewModel) {
+    val ctx = LocalContext.current
+    val close = { vm.showLibrary = false }
+    Dialog(onDismissRequest = close, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+        Column(
+            Modifier.fillMaxWidth(0.94f).fillMaxHeight(0.86f).clip(RoundedCornerShape(16.dp)).background(PanelBg).padding(14.dp),
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text("Meus vídeos", fontSize = 18.sp, fontWeight = FontWeight.Bold)
+                    Text(
+                        if (android.os.Build.VERSION.SDK_INT >= 29) "Álbum EditorDG · Filmes/EditorDG" else "Pasta do app (Android 8/9)",
+                        color = TextLo, fontSize = 12.sp,
+                    )
+                }
+                Pill("Fechar", onClick = close)
+            }
+            Spacer(Modifier.height(10.dp))
+            if (android.os.Build.VERSION.SDK_INT >= 29) {
+                Pill("📂 Abrir a pasta no gerenciador de arquivos") {
+                    if (!Library.openFolder(ctx)) {
+                        Toast.makeText(ctx, "Este aparelho não abre a pasta direto. No app Arquivos: Filmes › EditorDG", Toast.LENGTH_LONG).show()
+                    }
+                }
+                Spacer(Modifier.height(10.dp))
+            }
+            val list = vm.library
+            when {
+                list == null -> Text("Carregando…", color = TextLo, modifier = Modifier.padding(16.dp))
+                list.isEmpty() -> Text(
+                    "Nenhum vídeo exportado ainda. Depois de exportar, eles aparecem aqui e no álbum EditorDG da galeria.",
+                    color = TextLo, fontSize = 13.sp, modifier = Modifier.padding(vertical = 16.dp),
+                )
+                else -> LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    items(list, key = { it.uri.toString() }) { v -> LibraryRow(v) }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun LibraryRow(v: Exported) {
+    val ctx = LocalContext.current
+    val thumb by produceState<ImageBitmap?>(null, v.uri) {
+        value = withContext(Dispatchers.IO) { Library.thumbnail(ctx, v)?.asImageBitmap() }
+    }
+    val date = remember(v.dateMs) {
+        java.text.SimpleDateFormat("dd/MM/yyyy HH:mm", java.util.Locale("pt", "BR")).format(java.util.Date(v.dateMs))
+    }
+    Row(
+        Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).background(PanelHi)
+            .clickable { if (!Library.open(ctx, v.uri)) Toast.makeText(ctx, "Nenhum app para abrir vídeos", Toast.LENGTH_SHORT).show() }
+            .padding(8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box(Modifier.width(96.dp).height(54.dp).clip(RoundedCornerShape(6.dp)).background(Color.Black), contentAlignment = Alignment.Center) {
+            thumb?.let { Image(it, contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize()) }
+            Text("▶", color = Color.White, fontSize = 16.sp)
+        }
+        Spacer(Modifier.width(10.dp))
+        Column(Modifier.weight(1f)) {
+            Text(v.name, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text("$date · ${fmtTime(v.durMs).substringBeforeLast('.')} · ${fmtBytes(v.bytes)}", color = TextLo, fontSize = 11.sp)
+        }
+        Text(
+            "↗",
+            fontSize = 20.sp,
+            color = Terra,
+            modifier = Modifier.clip(RoundedCornerShape(16.dp)).clickable {
+                if (!Library.share(ctx, v.uri)) Toast.makeText(ctx, "Nenhum app para compartilhar", Toast.LENGTH_SHORT).show()
+            }.padding(10.dp),
+        )
+    }
 }

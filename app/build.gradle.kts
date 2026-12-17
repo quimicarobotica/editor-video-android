@@ -11,8 +11,18 @@ android {
         applicationId = "br.dg.editorvideo"
         minSdk = 26
         targetSdk = 34
-        versionCode = 7
-        versionName = "0.3.0"
+        versionCode = 8
+        versionName = "0.3.1"
+    }
+
+    // Chave fixa (de depuração, não é segredo): cada APK novo instala por cima do anterior.
+    signingConfigs {
+        getByName("debug") {
+            storeFile = file("debug.keystore")
+            storePassword = "android"
+            keyAlias = "androiddebugkey"
+            keyPassword = "android"
+        }
     }
 
     buildTypes {
