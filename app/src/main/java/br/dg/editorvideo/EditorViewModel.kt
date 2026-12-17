@@ -20,6 +20,8 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import androidx.media3.common.AudioAttributes
+import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.common.PlaybackException
@@ -57,8 +59,15 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
     val player: ExoPlayer by lazy {
         // FLAG_READ_IMAGE: sem ele a prévia não abre fotos JPEG comuns.
         val extractors = DefaultExtractorsFactory().setJpegExtractorFlags(JpegExtractor.FLAG_READ_IMAGE)
+        // Foco de áudio: a prévia pausa em ligações e não toca por cima de música/vídeo de outros apps.
+        val attrs = AudioAttributes.Builder()
+            .setUsage(C.USAGE_MEDIA)
+            .setContentType(C.AUDIO_CONTENT_TYPE_MOVIE)
+            .build()
         ExoPlayer.Builder(ctx)
             .setMediaSourceFactory(DefaultMediaSourceFactory(ctx, extractors))
+            .setAudioAttributes(attrs, /* handleAudioFocus= */ true)
+            .setHandleAudioBecomingNoisy(true) // pausa ao desconectar fone/Bluetooth
             .build()
             .also { p ->
                 // Precisa ser chamado antes do primeiro prepare() para os filtros funcionarem na prévia.
@@ -76,6 +85,16 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
     }
     private var exporter: Exporter? = null
     private val prefs get() = ctx.getSharedPreferences("editor", Context.MODE_PRIVATE)
+
+    init {
+        // Arquivos temporários de sessões anteriores (exportações interrompidas, aberturas antigas).
+        // O projeto começa vazio a cada processo, então nada aqui está em uso.
+        viewModelScope.launch(Dispatchers.IO) {
+            ctx.cacheDir.listFiles()?.forEach { f ->
+                if (f.isFile && (f.name.startsWith("export_") || f.name.startsWith("intro_"))) f.delete()
+            }
+        }
+    }
 
     override fun onCleared() {
         player.release()
@@ -431,21 +450,36 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
 
     fun startExport() {
         if (project.clips.isEmpty()) return toast("Adicione um vídeo ou uma foto")
+        // Libera os decodificadores da prévia: o hardware de vídeo é limitado e compartilhado
+        // com outros apps (câmera, players). A prévia volta ao fim da exportação.
         player.pause()
+        player.stop()
         Exporter.appRes = ctx.resources
         export = ExportUi.Running(0f)
         exporter = Exporter(ctx).also {
             it.start(
                 project,
-                progress = { pr -> export = ExportUi.Running(pr) },
-                done = { where, uri -> export = ExportUi.Done(where, uri) },
-                fail = { msg -> export = ExportUi.Failed(msg) },
+                progress = { pr -> if (export is ExportUi.Running) export = ExportUi.Running(pr) },
+                done = { where, uri ->
+                    export = ExportUi.Done(where, uri)
+                    restorePreview()
+                },
+                fail = { msg ->
+                    export = ExportUi.Failed(msg)
+                    restorePreview()
+                },
             )
         }
     }
 
     fun cancelExport() {
         exporter?.cancel()
+        exporter = null
         export = ExportUi.Idle
+        restorePreview()
+    }
+
+    private fun restorePreview() {
+        if (project.clips.isNotEmpty() && player.playbackState == Player.STATE_IDLE) player.prepare()
     }
 }

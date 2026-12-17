@@ -38,6 +38,10 @@ import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.ui.platform.LocalView
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -175,6 +179,20 @@ fun EditorScreen(vm: EditorViewModel = viewModel()) {
         }
         vm.player.addListener(l)
         onDispose { vm.player.removeListener(l) }
+    }
+    // Ao sair do app (outra tela, ligação, botão Home) a prévia pausa e não toca em segundo plano.
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner) {
+        val obs = LifecycleEventObserver { _, ev -> if (ev == Lifecycle.Event.ON_STOP) vm.player.pause() }
+        lifecycleOwner.lifecycle.addObserver(obs)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(obs) }
+    }
+    // Tela ligada só durante a exportação (o sistema pode suspender o app com a tela apagada).
+    val view = LocalView.current
+    val exporting = vm.export is ExportUi.Running
+    DisposableEffect(exporting) {
+        view.keepScreenOn = exporting
+        onDispose { view.keepScreenOn = false }
     }
     LaunchedEffect(vm.message) {
         if (vm.message != null) {
@@ -371,6 +389,8 @@ fun PreviewPlayer(vm: EditorViewModel, modifier: Modifier = Modifier) {
     val cur = p.clips.getOrNull(curIdx)
     val paramKey = cur?.let { listOf(it.speed, it.volume, it.muted, it.fx, curIdx) }
     LaunchedEffect(paramKey) {
+        // Com a prévia pausada, espera o dedo parar no controle deslizante (evita refazer o efeito a cada pixel).
+        if (!player.isPlaying) delay(150)
         if (cur != null) {
             player.setPlaybackSpeed(if (cur.kind == Kind.VIDEO) cur.speed else 1f)
             player.volume = if (cur.muted) 0f else min(1f, cur.volume)
@@ -379,6 +399,10 @@ fun PreviewPlayer(vm: EditorViewModel, modifier: Modifier = Modifier) {
                 val list = mutableListOf<androidx.media3.common.Effect>()
                 if (!fx.isNeutral) list += ImageAdjustEffect(fx)
                 player.setVideoEffects(list)
+                // Pausado não chegam quadros novos: redesenha o quadro atual com o filtro novo.
+                if (!player.isPlaying && player.playbackState == Player.STATE_READY && cur.kind == Kind.VIDEO) {
+                    player.seekTo(player.currentMediaItemIndex, player.currentPosition)
+                }
             } catch (e: Exception) {
                 // efeitos na pré-visualização são opcionais
             }
@@ -750,6 +774,7 @@ private fun FilterPanel(vm: EditorViewModel) {
         LSlider("Meios-tons", fx.gamma, -1f..1f, ::pct) { v -> up { it.copy(gamma = v) } }
         LSlider("Ponto branco", fx.whitePoint, 0.7f..1f, { "${(it * 100).toInt()}%" }) { v -> up { it.copy(whitePoint = v) } }
     }
+    if (c.kind == Kind.IMAGE) Hint("Em fotos, a prévia mostra a imagem sem o ajuste; o ajuste aparece no vídeo exportado.")
     Hint("Reflexo é uma redução aproximada (atenua o brilho estourado); não remove reflexos de vidro ou água. A nitidez não recupera foco perdido.")
 }
 

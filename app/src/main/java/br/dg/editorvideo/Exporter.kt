@@ -56,6 +56,7 @@ class Exporter(private val ctx: Context) {
     private val handler = Handler(Looper.getMainLooper())
     private var transformer: Transformer? = null
     private var poll: Runnable? = null
+    private var outFile: File? = null
 
     fun start(
         p: Project,
@@ -64,6 +65,7 @@ class Exporter(private val ctx: Context) {
         fail: (String) -> Unit,
     ) {
         val out = File(ctx.cacheDir, "export_${System.currentTimeMillis()}.mp4")
+        outFile = out
         val composition = try {
             buildComposition(p)
         } catch (e: Exception) {
@@ -82,6 +84,7 @@ class Exporter(private val ctx: Context) {
                             val (where, uri) = saveToMovies(out)
                             handler.post { done(where, uri) }
                         } catch (e: Exception) {
+                            out.delete()
                             handler.post { fail("Exportou, mas não consegui salvar: ${e.message}") }
                         }
                     }.start()
@@ -93,6 +96,7 @@ class Exporter(private val ctx: Context) {
                     exportException: ExportException,
                 ) {
                     stopPoll()
+                    out.delete()
                     fail("Falha na exportação: ${exportException.message}")
                 }
             })
@@ -115,6 +119,7 @@ class Exporter(private val ctx: Context) {
     fun cancel() {
         stopPoll()
         transformer?.cancel()
+        outFile?.delete()
     }
 
     private fun stopPoll() {
@@ -134,7 +139,14 @@ class Exporter(private val ctx: Context) {
             }
             val uri = ctx.contentResolver.insert(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, values)
                 ?: error("MediaStore recusou o arquivo")
-            ctx.contentResolver.openOutputStream(uri)!!.use { o -> src.inputStream().use { it.copyTo(o) } }
+            try {
+                val os = ctx.contentResolver.openOutputStream(uri) ?: error("galeria indisponível")
+                os.use { o -> src.inputStream().use { it.copyTo(o) } }
+            } catch (e: Exception) {
+                // não deixar um vídeo vazio/"pendente" na galeria
+                try { ctx.contentResolver.delete(uri, null, null) } catch (_: Exception) {}
+                throw e
+            }
             values.clear()
             values.put(MediaStore.Video.Media.IS_PENDING, 0)
             ctx.contentResolver.update(uri, values, null, null)
