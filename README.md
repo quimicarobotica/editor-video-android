@@ -48,3 +48,10 @@ Desde a v0.1.2: faixas de áudio sobrepostas tocam juntas (mixagem) e a exporta�
 - Ajustes: cortar graves/agudos, reduzir ruído (porta de ruído, não remoção espectral), equalizador de 3 bandas, compressor, fades.
 - **Abaixar a música quando houver voz**: a voz é detectada ao exportar (áudio original dos clipes e faixas Voz) e a música cai pelo valor escolhido.
 - **Ouvir com ajustes**: gera um trecho de até 20 s da faixa com os efeitos. A prévia do vídeo não toca as faixas extras.
+
+## v0.3.1 — Revisão de interface
+
+- Após exportar: **Abrir vídeo**, **Compartilhar** e **Meus vídeos**.
+- **Meus vídeos** (botão 📁 no topo): lista do álbum EditorDG (Filmes/EditorDG) com miniatura, abrir, compartilhar e atalho para a pasta no gerenciador de arquivos.
+- Desfazer/refazer, confirmação ao sair com projeto aberto, texto editado numa caixa própria, toque na linha do tempo move o cursor, prévia se adapta à altura da tela, tela fixa em retrato.
+- APK assinado com chave fixa (`app/debug.keystore`): a partir desta versão, cada APK novo instala por cima do anterior.
