@@ -388,6 +388,8 @@ fun PreviewPlayer(vm: EditorViewModel, modifier: Modifier = Modifier) {
 
     val cur = p.clips.getOrNull(curIdx)
     val paramKey = cur?.let { listOf(it.speed, it.volume, it.muted, it.fx, curIdx) }
+    var appliedFx by remember { mutableStateOf<Fx?>(null) }
+    var appliedIdx by remember { mutableIntStateOf(-1) }
     LaunchedEffect(paramKey) {
         // Com a prévia pausada, espera o dedo parar no controle deslizante (evita refazer o efeito a cada pixel).
         if (!player.isPlaying) delay(150)
@@ -399,12 +401,21 @@ fun PreviewPlayer(vm: EditorViewModel, modifier: Modifier = Modifier) {
                 val list = mutableListOf<androidx.media3.common.Effect>()
                 if (!fx.isNeutral) list += ImageAdjustEffect(fx)
                 player.setVideoEffects(list)
-                // Pausado não chegam quadros novos: redesenha o quadro atual com o filtro novo.
-                if (!player.isPlaying && player.playbackState == Player.STATE_READY && cur.kind == Kind.VIDEO) {
-                    player.seekTo(player.currentMediaItemIndex, player.currentPosition)
+                // No Media3 1.5, trocar o filtro no meio de um clipe nem sempre vale na hora.
+                // Recarregar a lista (mesma posição) reinicia o fluxo de vídeo já com o filtro novo.
+                if (cur.kind == Kind.VIDEO && appliedFx != null && appliedFx != fx && appliedIdx == curIdx &&
+                    player.playbackState != Player.STATE_IDLE
+                ) {
+                    val cs = clipsNow
+                    val idx = player.currentMediaItemIndex.coerceIn(0, cs.size - 1)
+                    val pos = max(0L, player.currentPosition)
+                    player.setMediaItems(cs.map { vm.previewItem(it) }, idx, pos)
+                    player.prepare()
                 }
+                appliedFx = fx
+                appliedIdx = curIdx
             } catch (e: Exception) {
-                // efeitos na pré-visualização são opcionais
+                vm.toast("Prévia sem filtro: ${e.message ?: e.javaClass.simpleName}")
             }
         }
     }

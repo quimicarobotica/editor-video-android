@@ -75,6 +75,7 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
                     p.setVideoEffects(emptyList())
                 } catch (e: Exception) {
                     // sem filtros na prévia; a exportação não depende disso
+                    toast("Prévia sem filtros: ${e.message ?: e.javaClass.simpleName}")
                 }
                 p.addListener(object : Player.Listener {
                     override fun onPlayerError(error: PlaybackException) {
